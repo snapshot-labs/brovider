@@ -6,7 +6,7 @@ import { fetchWithKeepAlive } from '../helpers/utils';
 
 /** Total time one request may spend on public nodes before falling back to main. */
 const PUBLIC_BUDGET = 5e3;
-/** Cap per node so a stalled node leaves budget for the next one. */
+/** Time each node gets. A node is only tried with its full time, so it is never dropped for a cut-short attempt. */
 const ATTEMPT_TIMEOUT = 2.5e3;
 
 /** JSON-RPC "limit exceeded", returned by rate-limited nodes with HTTP 200. */
@@ -33,28 +33,28 @@ export default async function servePublic(
   next: NextFunction
 ) {
   const { network } = (req as any)._node;
-  const body = req.body;
+  const { id, method, params } = req.body;
 
   const head = getHead(network);
-  if (head === null || !isLiveRequest(body, head)) return next();
+  if (head === null || !isLiveRequest(req.body, head)) return next();
 
   const deadline = Date.now() + PUBLIC_BUDGET;
   // busy: every node used its per-second budget, failed: every attempt failed
   let outcome = 'busy';
 
   for (const url of selectNodes(network)) {
-    const timeout = Math.min(ATTEMPT_TIMEOUT, deadline - Date.now());
-    if (timeout <= 0) break;
+    if (deadline - Date.now() < ATTEMPT_TIMEOUT) break;
     if (!take(network, url)) continue;
     outcome = 'failed';
 
     let json: any;
     try {
+      // The caller's id stays here: some nodes rewrite or choke on unusual ids
       const response = await fetchWithKeepAlive(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        timeout,
-        body: JSON.stringify(body)
+        timeout: ATTEMPT_TIMEOUT,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
       });
       if (!response.ok) throw new Error(`status ${response.status}`);
 
@@ -62,8 +62,9 @@ export default async function servePublic(
       if (json?.error?.code === LIMIT_EXCEEDED)
         throw new Error(json.error.message);
     } catch (err) {
+      // Quoted: the message can hold text from the node
       console.log(
-        `[public] ${network} ${url} failed: ${(err as Error).message}`
+        `[public] ${network} ${url} failed: ${JSON.stringify((err as Error).message)}`
       );
       markFailed(network, url);
       continue;
@@ -75,7 +76,7 @@ export default async function servePublic(
     }
 
     publicNodeRequestCount.inc({ network, outcome: 'public_node' });
-    return res.json(json);
+    return res.json({ ...json, id });
   }
 
   publicNodeRequestCount.inc({ network, outcome });

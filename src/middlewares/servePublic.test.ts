@@ -14,7 +14,8 @@ jest.mock('../helpers/utils', () => ({
 }));
 
 const fetchMock = fetchWithKeepAlive as jest.Mock;
-const BLOCK = { number: '0x64', hash: '0xaa' };
+const HASH = `0x${'ab'.repeat(32)}`;
+const BLOCK = { number: '0x64', hash: HASH };
 
 function answer(json: unknown, status = 200) {
   return { ok: status === 200, status, text: JSON.stringify(json) };
@@ -39,12 +40,17 @@ describe('servePublic', () => {
   });
 
   it('serves a block from a public node', async () => {
-    const json = { jsonrpc: '2.0', id: 7, result: BLOCK };
-    fetchMock.mockResolvedValueOnce(answer(json));
+    fetchMock.mockResolvedValueOnce(
+      answer({ jsonrpc: '2.0', id: 1, result: BLOCK })
+    );
 
     const { res, next } = await call(getBlock);
 
-    expect(res.json).toHaveBeenCalledWith(json);
+    expect(res.json).toHaveBeenCalledWith({
+      jsonrpc: '2.0',
+      id: 7,
+      result: BLOCK
+    });
     expect(next).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls[0][0]).toBe('https://a');
   });
@@ -55,7 +61,7 @@ describe('servePublic', () => {
 
     const { res } = await call({
       method: 'eth_getLogs',
-      params: [{ blockHash: '0xaa' }]
+      params: [{ blockHash: HASH }]
     });
 
     expect(res.json).toHaveBeenCalledWith(json);
@@ -65,7 +71,7 @@ describe('servePublic', () => {
     ['a null block', getBlock, { result: null }],
     [
       'empty logs',
-      { method: 'eth_getLogs', params: [{ blockHash: '0xaa' }] },
+      { method: 'eth_getLogs', params: [{ blockHash: HASH }] },
       { result: [] }
     ],
     ['an error', getBlock, { error: { code: -32000, message: 'unknown' } }]
@@ -150,5 +156,69 @@ describe('servePublic', () => {
     expect((await call(getBlock)).next).toHaveBeenCalled();
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends nodes a fixed id and only JSON-RPC fields, and answers with the caller id', async () => {
+    const id = 'x"}\n\u2028';
+    fetchMock.mockResolvedValueOnce(
+      answer({ jsonrpc: '2.0', id: 0, result: BLOCK })
+    );
+
+    const { res } = await call({ ...getBlock, id, secret: 'not for nodes' });
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      ...getBlock
+    });
+    expect(res.json).toHaveBeenCalledWith({
+      jsonrpc: '2.0',
+      id,
+      result: BLOCK
+    });
+  });
+
+  it('logs text from a node on one line', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    fetchMock.mockResolvedValue(
+      answer({
+        error: {
+          code: -32005,
+          message: 'limit\n[public] 1 https://b removed: fake'
+        }
+      })
+    );
+
+    await call(getBlock);
+
+    expect(log).toHaveBeenCalledTimes(2);
+    for (const [line] of log.mock.calls) expect(line).not.toMatch(/\n/);
+    log.mockRestore();
+  });
+
+  it('gives every node its full time instead of cutting the last one short', async () => {
+    (selectNodes as jest.Mock).mockReturnValue([
+      'https://a',
+      'https://b',
+      'https://c'
+    ]);
+    let clock = 1_000_000;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    fetchMock.mockImplementation(async () => {
+      clock += 2000;
+      return answer({}, 429);
+    });
+
+    const { next } = await call(getBlock);
+
+    expect(
+      fetchMock.mock.calls.map(([url, opts]) => [url, opts.timeout])
+    ).toEqual([
+      ['https://a', 2500],
+      ['https://b', 2500]
+    ]);
+    expect(markFailed).not.toHaveBeenCalledWith('1', 'https://c');
+    expect(next).toHaveBeenCalledTimes(1);
+    now.mockRestore();
   });
 });

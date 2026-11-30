@@ -59,8 +59,9 @@ async function check(network: string, node: PublicNode) {
     node.okStreak += 1;
   } catch (err) {
     if (node.okStreak >= MIN_OK_STREAK) {
+      // Quoted: the message can hold text from the node
       console.log(
-        `[public] ${network} ${node.url} removed: ${(err as Error).message}`
+        `[public] ${network} ${node.url} removed: ${JSON.stringify((err as Error).message)}`
       );
     }
     node.okStreak = 0;
@@ -73,7 +74,9 @@ function syncNodes() {
 
     const current = nodesByNetwork[network] ?? [];
     nodesByNetwork[network] = configs.map(({ url, rps }) => {
-      const node = current.find(node => node.url === url) ?? {
+      const node = current.find(node => node.url === url);
+      if (node) return Object.assign(node, { rps });
+      return {
         url,
         head: 0,
         okStreak: 0,
@@ -81,13 +84,13 @@ function syncNodes() {
         tokens: rps,
         refilledAt: Date.now()
       };
-      node.rps = rps;
-      return node;
     });
   }
 
   for (const network of Object.keys(nodesByNetwork)) {
-    if (!configuredNodes[network]) delete nodesByNetwork[network];
+    if (configuredNodes[network]) continue;
+    delete nodesByNetwork[network];
+    publicNodeReadyCount.set({ network }, 0);
   }
 }
 

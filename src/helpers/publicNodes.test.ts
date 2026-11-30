@@ -1,3 +1,5 @@
+import { publicNodeReadyCount } from './metrics';
+import * as nodes from './nodes';
 import {
   checkPublicNodes,
   getHead,
@@ -135,5 +137,22 @@ describe('publicNodes', () => {
     now.mockReturnValue(start);
     expect(take('1', 'https://b')).toBe(true);
     now.mockRestore();
+  });
+
+  it('resets the ready count of a network that loses its public nodes', async () => {
+    const configured = nodes.publicNodes as Record<string, unknown>;
+    const saved = configured['1'];
+    await runChecks(3);
+    const ready = async () =>
+      (await publicNodeReadyCount.get()).values.find(
+        value => value.labels.network === '1'
+      )?.value;
+    expect(await ready()).toBe(2);
+
+    delete configured['1'];
+    await runChecks(1);
+    expect(await ready()).toBe(0);
+    expect(selectNodes('1')).toEqual([]);
+    configured['1'] = saved;
   });
 });

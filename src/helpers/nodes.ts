@@ -3,7 +3,7 @@ import db from './db';
 import { nodesRefreshCount } from './metrics';
 import { sleep } from './utils';
 
-export type PublicNodeConfig = { url: string; rps: number };
+type PublicNodeConfig = { url: string; rps: number };
 
 export let nodes: Record<string, string> = {};
 export let publicNodes: Record<string, PublicNodeConfig[]> = {};
