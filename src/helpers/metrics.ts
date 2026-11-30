@@ -43,6 +43,12 @@ export const rpcRequestCount = new client.Counter({
   labelNames: ['network', 'client', 'rpc_method']
 });
 
+export const publicNodeRequestCount = new client.Counter({
+  name: 'rpc_public_node_request_count',
+  help: 'Head reads by outcome: public_node (served by a free node), or no_data, failed or busy (served by the main node)',
+  labelNames: ['network', 'outcome']
+});
+
 export const nodesRefreshCount = new client.Counter({
   name: 'node_refresh_count',
   help: 'Number of node refreshes'
