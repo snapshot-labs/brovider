@@ -3,24 +3,39 @@ import db from './db';
 import { nodesRefreshCount } from './metrics';
 import { sleep } from './utils';
 
-export let nodes = {};
+export let nodes: Record<string, string> = {};
+/** Free nodes per network, biggest req/s budget first. */
+export let publicNodes: Record<string, { url: string; rps: number }[]> = {};
 
 const REFRESH_INTERVAL = 10e3; // 10 seconds
 let shouldStop = false;
 
-async function getNodes() {
+export async function getNodes() {
   const providers = await db.query('SELECT * FROM providers');
-  const nodes = await db.query(
-    'SELECT DISTINCT ON (network) * FROM nodes ORDER BY network, main DESC'
+  // SELECT *: works before and after the `public` column exists
+  const rows = await db.query(
+    'SELECT * FROM nodes ORDER BY network, main DESC'
   );
 
-  return nodes.reduce((result, node) => {
-    result[node.network] = providers.reduce(
+  const nodes: Record<string, string> = {};
+  const publicNodes: Record<string, { url: string; rps: number }[]> = {};
+  for (const row of rows) {
+    const url = providers.reduce(
       (url, key) => url.replace(`\${${key.name.toUpperCase()}}`, key.api_key),
-      node.url
+      row.url
     );
-    return result;
-  }, {});
+    // `public` is the req/s a free node may get, 0 or missing for regular nodes
+    if (row.public > 0) {
+      (publicNodes[row.network] ??= []).push({ url, rps: row.public });
+    } else {
+      nodes[row.network] ??= url;
+    }
+  }
+  for (const list of Object.values(publicNodes)) {
+    list.sort((a, b) => b.rps - a.rps);
+  }
+
+  return { nodes, publicNodes };
 }
 
 export async function run() {
@@ -28,7 +43,7 @@ export async function run() {
   while (!shouldStop) {
     try {
       nodesRefreshCount.inc();
-      nodes = await getNodes();
+      ({ nodes, publicNodes } = await getNodes());
     } catch (err) {
       console.error('[nodes] Error refreshing nodes:', err);
       capture(err);
