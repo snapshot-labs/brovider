@@ -45,7 +45,7 @@ export const rpcRequestCount = new client.Counter({
 
 export const publicNodeRequestCount = new client.Counter({
   name: 'rpc_public_node_request_count',
-  help: 'Number of live requests served by public nodes, or falling back to the main node',
+  help: 'Live requests by outcome: public_node (served), or sent to the main node because of no_data, failed or busy',
   labelNames: ['network', 'outcome']
 });
 

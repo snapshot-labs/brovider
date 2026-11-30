@@ -3,8 +3,10 @@ import db from './db';
 import { nodesRefreshCount } from './metrics';
 import { sleep } from './utils';
 
+export type PublicNodeConfig = { url: string; rps: number };
+
 export let nodes: Record<string, string> = {};
-export let publicNodes: Record<string, string[]> = {};
+export let publicNodes: Record<string, PublicNodeConfig[]> = {};
 
 const REFRESH_INTERVAL = 10e3; // 10 seconds
 let shouldStop = false;
@@ -16,15 +18,16 @@ async function getNodes() {
   );
 
   const nodes: Record<string, string> = {};
-  const publicNodes: Record<string, string[]> = {};
+  const publicNodes: Record<string, PublicNodeConfig[]> = {};
   for (const row of rows) {
     const url = providers.reduce(
       (url, key) => url.replace(`\${${key.name.toUpperCase()}}`, key.api_key),
       row.url
     );
 
-    if (row.public) {
-      (publicNodes[row.network] ??= []).push(url);
+    // `public` is the requests per second a public node may get, 0 for others
+    if (row.public > 0) {
+      (publicNodes[row.network] ??= []).push({ url, rps: row.public });
     } else if (!nodes[row.network]) {
       nodes[row.network] = url;
     }

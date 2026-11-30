@@ -10,6 +10,7 @@ CREATE TABLE nodes (
   network TEXT NOT NULL,
   provider BIGINT NOT NULL DEFAULT '0'::BIGINT,
   main SMALLINT NOT NULL DEFAULT '0'::SMALLINT,
+  -- 0 for regular nodes, otherwise the requests per second this public node may get
   public SMALLINT NOT NULL DEFAULT '0'::SMALLINT,
   CONSTRAINT nodes_pkey PRIMARY KEY (url)
 ) TABLESPACE pg_default;

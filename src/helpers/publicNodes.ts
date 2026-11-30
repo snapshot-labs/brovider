@@ -16,6 +16,10 @@ type PublicNode = {
   url: string;
   head: number;
   okStreak: number;
+  /** Requests per second this node may get, so it stays under its rate limit. */
+  rps: number;
+  tokens: number;
+  refilledAt: number;
 };
 
 const nodesByNetwork: Record<string, PublicNode[]> = {};
@@ -64,14 +68,22 @@ async function check(network: string, node: PublicNode) {
 }
 
 function syncNodes() {
-  for (const [network, urls] of Object.entries(configuredNodes)) {
+  for (const [network, configs] of Object.entries(configuredNodes)) {
     if (!/^\d+$/.test(network)) continue;
 
     const current = nodesByNetwork[network] ?? [];
-    nodesByNetwork[network] = urls.map(
-      url =>
-        current.find(node => node.url === url) ?? { url, head: 0, okStreak: 0 }
-    );
+    nodesByNetwork[network] = configs.map(({ url, rps }) => {
+      const node = current.find(node => node.url === url) ?? {
+        url,
+        head: 0,
+        okStreak: 0,
+        rps,
+        tokens: rps,
+        refilledAt: Date.now()
+      };
+      node.rps = rps;
+      return node;
+    });
   }
 
   for (const network of Object.keys(nodesByNetwork)) {
@@ -104,6 +116,23 @@ export function getHead(network: string): number | null {
 export function markFailed(network: string, url: string) {
   const node = nodesByNetwork[network]?.find(node => node.url === url);
   if (node) node.okStreak = 0;
+}
+
+/** Takes one request from the node's per-second budget, false when it is used up. */
+export function take(network: string, url: string): boolean {
+  const node = nodesByNetwork[network]?.find(node => node.url === url);
+  if (!node) return false;
+
+  const now = Date.now();
+  node.tokens = Math.min(
+    node.rps,
+    node.tokens + (Math.max(0, now - node.refilledAt) / 1000) * node.rps
+  );
+  node.refilledAt = now;
+  if (node.tokens < 1) return false;
+
+  node.tokens -= 1;
+  return true;
 }
 
 export function selectNodes(network: string): string[] {

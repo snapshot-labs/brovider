@@ -1,11 +1,8 @@
 /** Distance from head, in either direction, that still counts as live. */
 const LIVE_BLOCKS = 1000;
 
-const LIVE_TAGS = new Set(['latest', 'pending', 'safe', 'finalized']);
-
 function isLiveBlock(value: unknown, head: number): boolean {
-  if (typeof value !== 'string') return false;
-  if (LIVE_TAGS.has(value)) return true;
+  if (typeof value !== 'string' || !value.startsWith('0x')) return false;
 
   const blockNumber = parseInt(value, 16);
   return (
@@ -14,28 +11,23 @@ function isLiveBlock(value: unknown, head: number): boolean {
 }
 
 /**
- * Whether a request only touches the chain head and can be served by a public node.
- * Everything that reads state or old data stays on the main node.
+ * Whether a request can be tried on a public node: the two reads indexers make
+ * at the chain head, a block by number and the logs of a block by hash.
+ * Tags like `latest`, `eth_blockNumber` and log ranges stay on the main node:
+ * a node a few blocks behind would answer them with older data instead of failing.
  */
 export function isLiveRequest(
   body: Record<string, any>,
   head: number
 ): boolean {
-  const { method, params } = body;
-  const first = Array.isArray(params) ? params[0] : undefined;
+  const { id, method, params } = body;
+  if (id === undefined || id === null || !Array.isArray(params)) return false;
 
   switch (method) {
-    case 'eth_blockNumber':
-      return true;
     case 'eth_getBlockByNumber':
-      return isLiveBlock(first, head);
+      return isLiveBlock(params[0], head);
     case 'eth_getLogs':
-      if (!first || typeof first !== 'object') return false;
-      if (typeof first.blockHash === 'string') return true;
-      return (
-        isLiveBlock(first.fromBlock, head) &&
-        isLiveBlock(first.toBlock ?? 'latest', head)
-      );
+      return typeof params[0]?.blockHash === 'string';
     default:
       return false;
   }

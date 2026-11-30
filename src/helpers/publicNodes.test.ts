@@ -2,12 +2,19 @@ import {
   checkPublicNodes,
   getHead,
   markFailed,
-  selectNodes
+  selectNodes,
+  take
 } from './publicNodes';
 import { fetchWithKeepAlive } from './utils';
 
 jest.mock('./nodes', () => ({
-  publicNodes: { '1': ['https://a', 'https://b'], sn: ['https://c'] },
+  publicNodes: {
+    '1': [
+      { url: 'https://a', rps: 2 },
+      { url: 'https://b', rps: 5 }
+    ],
+    sn: [{ url: 'https://c', rps: 5 }]
+  },
   run: async () => undefined,
   stop: () => undefined
 }));
@@ -101,5 +108,32 @@ describe('publicNodes', () => {
   it('ignores non-evm networks', async () => {
     await runChecks(3);
     expect(selectNodes('sn')).toEqual([]);
+  });
+
+  it('caps each node at its requests per second', async () => {
+    await runChecks(3);
+    // Past the refill time of every node created by earlier tests
+    const start = Date.now() + 60_000;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+
+    expect(take('1', 'https://a')).toBe(true);
+    expect(take('1', 'https://a')).toBe(true);
+    expect(take('1', 'https://a')).toBe(false);
+    expect(take('1', 'https://b')).toBe(true);
+
+    now.mockReturnValue(start + 500);
+    expect(take('1', 'https://a')).toBe(true);
+    expect(take('1', 'https://a')).toBe(false);
+
+    now.mockReturnValue(start + 10_000);
+    expect(take('1', 'https://a')).toBe(true);
+    expect(take('1', 'https://a')).toBe(true);
+    expect(take('1', 'https://a')).toBe(false);
+    expect(take('1', 'https://unknown')).toBe(false);
+
+    // A clock that steps back never takes budget away
+    now.mockReturnValue(start);
+    expect(take('1', 'https://b')).toBe(true);
+    now.mockRestore();
   });
 });
