@@ -3,24 +3,37 @@ import db from './db';
 import { nodesRefreshCount } from './metrics';
 import { sleep } from './utils';
 
-export let nodes = {};
+type PublicNodeConfig = { url: string; rps: number };
+
+export let nodes: Record<string, string> = {};
+export let publicNodes: Record<string, PublicNodeConfig[]> = {};
 
 const REFRESH_INTERVAL = 10e3; // 10 seconds
 let shouldStop = false;
 
 async function getNodes() {
   const providers = await db.query('SELECT * FROM providers');
-  const nodes = await db.query(
-    'SELECT DISTINCT ON (network) * FROM nodes ORDER BY network, main DESC'
+  const rows = await db.query(
+    'SELECT * FROM nodes ORDER BY network, main DESC'
   );
 
-  return nodes.reduce((result, node) => {
-    result[node.network] = providers.reduce(
+  const nodes: Record<string, string> = {};
+  const publicNodes: Record<string, PublicNodeConfig[]> = {};
+  for (const row of rows) {
+    const url = providers.reduce(
       (url, key) => url.replace(`\${${key.name.toUpperCase()}}`, key.api_key),
-      node.url
+      row.url
     );
-    return result;
-  }, {});
+
+    // `public` is the requests per second a public node may get, 0 for others
+    if (row.public > 0) {
+      (publicNodes[row.network] ??= []).push({ url, rps: row.public });
+    } else if (!nodes[row.network]) {
+      nodes[row.network] = url;
+    }
+  }
+
+  return { nodes, publicNodes };
 }
 
 export async function run() {
@@ -28,7 +41,7 @@ export async function run() {
   while (!shouldStop) {
     try {
       nodesRefreshCount.inc();
-      nodes = await getNodes();
+      ({ nodes, publicNodes } = await getNodes());
     } catch (err) {
       console.error('[nodes] Error refreshing nodes:', err);
       capture(err);
