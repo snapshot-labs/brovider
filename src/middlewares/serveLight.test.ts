@@ -2,7 +2,7 @@ import { Server } from 'http';
 import { AddressInfo } from 'net';
 import express from 'express';
 import request from 'supertest';
-import { isLightRead } from './serveLight';
+import { isLightRead, pausedUntil } from './serveLight';
 import { lightNodeRequestCount } from '../helpers/metrics';
 import { lightNodes, nodes, stop } from '../helpers/nodes';
 import mountMiddleware from '../mountMiddleware';
@@ -48,12 +48,16 @@ describe('serveLight', () => {
   let onLight: Handler;
   let onMain: Handler;
   let now: jest.SpyInstance | undefined;
-  let tests = 0;
 
   const send = (body: object, client: string | null = 'api') =>
     request(app)
       .post(`/${NETWORK}${client === null ? '' : `?client=${client}`}`)
       .send({ jsonrpc: '2.0', id: 7, ...body });
+  /** Moves the clock forward. */
+  const later = (ms: number) => {
+    const from = Date.now();
+    now = jest.spyOn(Date, 'now').mockImplementation(() => from + ms);
+  };
   const outcomes = async () => {
     const { values } = await lightNodeRequestCount.get();
     return Object.fromEntries(values.map(v => [v.labels.outcome, v.value]));
@@ -75,11 +79,8 @@ describe('serveLight', () => {
     onLight = result('from-light');
     onMain = result('from-main');
     lightNodeRequestCount.reset();
-    // Each test starts past any pause a failing light node left behind
+    pausedUntil.clear();
     now?.mockRestore();
-    const real = Date.now.bind(Date);
-    const offset = 60e3 * ++tests;
-    now = jest.spyOn(Date, 'now').mockImplementation(() => real() + offset);
   });
 
   afterAll(async () => {
@@ -160,6 +161,17 @@ describe('serveLight', () => {
       expect(await outcomes()).toEqual({});
     });
 
+    it('a request that is not a POST is proxied as it is', async () => {
+      const response = await request(app)
+        .put(`/${NETWORK}?client=api`)
+        .send({ jsonrpc: '2.0', id: 7, method: 'eth_blockNumber' });
+
+      // The test node only takes POST: the answer is its own
+      expect(response.status).toBe(404);
+      expect(light.bodies).toHaveLength(0);
+      expect(await outcomes()).toEqual({});
+    });
+
     it('a network without a light node is untouched', async () => {
       (nodes as Record<string, string>)['84532'] = main.url;
       const response = await request(app)
@@ -229,6 +241,18 @@ describe('serveLight', () => {
       }
     );
 
+    it('a request too large for the light node is not a failed node: it stays in use', async () => {
+      onLight = () => ({ status: 413, body: { error: 'too large' } });
+      const response = await send({ method: 'eth_blockNumber' }).expect(200);
+      expect(response.body.result).toBe('from-main');
+      expect(await outcomes()).toEqual({ refused: 1 });
+
+      onLight = result('from-light');
+      expect((await send({ method: 'eth_blockNumber' })).body.result).toBe(
+        'from-light'
+      );
+    });
+
     it.each([
       ['a server error', () => ({ status: 500, body: 'boom' })],
       ['a 404 (wrong key)', () => ({ status: 404, body: { error: 'no' } })],
@@ -256,6 +280,32 @@ describe('serveLight', () => {
       }
     );
 
+    it('a light node that points elsewhere is not followed', async () => {
+      onLight = () => ({ status: 307, body: 'elsewhere' });
+      const elsewhere = jest.fn();
+      light.server.once('request', (_, res) =>
+        res.setHeader('Location', `${main.url}&from=light`)
+      );
+      const seen = (req: { url?: string }) =>
+        req.url?.includes('from=light') && elsewhere();
+      main.server.on('request', seen);
+
+      const response = await send({ method: 'eth_blockNumber' });
+      main.server.off('request', seen);
+
+      expect(response.body.result).toBe('from-main');
+      expect(elsewhere).not.toHaveBeenCalled();
+      expect(await outcomes()).toEqual({ failed: 1 });
+    });
+
+    it('an answer over 32 MB is not read to the end', async () => {
+      onLight = result('x'.repeat(33 << 20));
+      const response = await send({ method: 'eth_blockNumber' }).expect(200);
+
+      expect(response.body.result).toBe('from-main');
+      expect(await outcomes()).toEqual({ failed: 1 });
+    });
+
     it('a light node that does not answer in 2 s gives way to the main node', async () => {
       onLight = () => 'hang';
       const started = performance.now();
@@ -267,6 +317,48 @@ describe('serveLight', () => {
       expect(elapsed).toBeLessThan(3000);
       expect(await outcomes()).toEqual({ failed: 1 });
     });
+
+    it('no caller waits again for a light node that failed: a request of our own tells when it is back', async () => {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      onLight = () => 'hang';
+      await send({ method: 'eth_blockNumber' }).expect(200);
+      expect(await outcomes()).toEqual({ failed: 1 });
+
+      // The pause is over and the light node still does not answer
+      later(11e3);
+      const started = performance.now();
+      const second = await send({
+        method: 'eth_getLogs',
+        params: [{ address: CONTRACT, blockHash: HASH }]
+      }).expect(200);
+      expect(second.body.result).toBe('from-main');
+      expect(performance.now() - started).toBeLessThan(1000);
+      // It got our own small request, not the caller's
+      expect(light.bodies.map(b => b.method)).toEqual([
+        'eth_blockNumber',
+        'eth_blockNumber'
+      ]);
+
+      // It is up again but does not follow the chain yet (an error): callers stay on the main node
+      onLight = error(-32002);
+      later(11e3);
+      await send({ method: 'eth_blockNumber' }).expect(200);
+      await new Promise(r => setTimeout(r, 200));
+      const still = await send({ method: 'eth_blockNumber' }).expect(200);
+      expect(still.body.result).toBe('from-main');
+      expect(light.bodies).toHaveLength(3);
+
+      // It answers with a result: after the next check, callers are back on it
+      onLight = result('from-light');
+      later(11e3);
+      const third = await send({ method: 'eth_blockNumber' }).expect(200);
+      expect(third.body.result).toBe('from-main');
+      await new Promise(r => setTimeout(r, 200));
+      const fourth = await send({ method: 'eth_blockNumber' }).expect(200);
+      expect(fourth.body.result).toBe('from-light');
+      expect(await outcomes()).toEqual({ failed: 1, paused: 4, light: 1 });
+      log.mockRestore();
+    }, 15e3);
 
     it('a light node that is down gives way to the main node, and its key stays out of the log', async () => {
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});

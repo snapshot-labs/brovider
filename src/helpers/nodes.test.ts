@@ -41,6 +41,17 @@ describe('getNodes', () => {
     });
   });
 
+  it('takes a network named like something every object has', async () => {
+    mockTables([
+      { network: 'constructor', url: 'https://main', main: 1 },
+      { network: 'toString', url: 'https://light', light: 1 }
+    ]);
+
+    const { nodes, lightNodes } = await getNodes();
+    expect(nodes.constructor).toBe('https://main');
+    expect(lightNodes.toString).toBe('https://light');
+  });
+
   it('puts provider keys into the light node address too', async () => {
     mockTables(
       [{ network: '8453', url: 'https://p2p/8453?key=${P2P}', light: 1 }],

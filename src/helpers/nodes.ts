@@ -17,8 +17,9 @@ export async function getNodes() {
     'SELECT * FROM nodes ORDER BY network, main DESC'
   );
 
-  const nodes: Record<string, string> = {};
-  const lightNodes: Record<string, string> = {};
+  // Without a prototype: a network can have any name, also one every object has
+  const nodes: Record<string, string> = Object.create(null);
+  const lightNodes: Record<string, string> = Object.create(null);
   for (const row of rows) {
     const url = providers.reduce(
       (url, key) => url.replace(`\${${key.name.toUpperCase()}}`, key.api_key),

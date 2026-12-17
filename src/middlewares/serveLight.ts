@@ -8,8 +8,10 @@ import { lightNodes } from '../helpers/nodes';
 
 /** Time the light node gets, body included. */
 const TIMEOUT = 2e3;
-/** A light node that failed to answer is left alone for this long. */
+/** A light node that failed to answer is left alone for this long, then checked. */
 const PAUSE = 10e3;
+/** Largest answer taken from a light node. */
+const MAX_SIZE = 32 << 20;
 
 const QUANTITY = /^0x(0|[1-9a-f][0-9a-f]{0,15})$/;
 const HASH = /^0x[0-9a-f]{64}$/i;
@@ -18,7 +20,8 @@ const TAGS = new Set(['latest', 'safe', 'finalized']);
 
 const httpAgent = new http.Agent({ keepAlive: true });
 const httpsAgent = new https.Agent({ keepAlive: true });
-const pausedUntil = new Map<string, number>();
+/** Networks whose light node failed, with the time of its next check. Callers do not use it. */
+export const pausedUntil = new Map<string, number>();
 
 /**
  * The reads an indexer makes at the chain head, with well-formed params only.
@@ -62,23 +65,39 @@ function failure(reason: string) {
   return Object.assign(new Error(reason), { code: reason });
 }
 
-/** Throws on a transport failure, a timeout or anything that is not a JSON answer. */
-async function post(url: string, body: unknown) {
+/**
+ * The light node's result, or nothing when it returns an error (it says what it
+ * cannot answer in full) or finds the request too large. Throws on a transport
+ * failure, a timeout or anything that is not a JSON-RPC answer.
+ */
+async function ask(url: string, method: string, params: unknown) {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    // Fixed id and only the JSON-RPC fields
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     agent: target => (target.protocol === 'http:' ? httpAgent : httpsAgent),
+    size: MAX_SIZE,
+    // The address in the row is the only one that is asked
+    redirect: 'error',
     // Aborts reading the body too, unlike a timeout on the headers only
     signal: AbortSignal.timeout(TIMEOUT) as any
   });
   const text = await response.text();
+  // Too large for the light node: that is this caller's request, not a failed node
+  if (response.status === 413) return;
   if (!response.ok) throw failure(`status ${response.status}`);
 
+  let json: any;
   try {
-    return JSON.parse(text);
+    json = JSON.parse(text);
   } catch {
     throw failure('not JSON');
+  }
+  const hasResult = Object.hasOwn(json ?? {}, 'result');
+  if (hasResult && json.error === undefined) return { result: json.result };
+  if (hasResult || !Number.isInteger(json?.error?.code)) {
+    throw failure('not an answer');
   }
 }
 
@@ -90,7 +109,8 @@ async function post(url: string, body: unknown) {
  *
  * Head reads go to the light node and only a result is used. On any error,
  * timeout or bad answer the main node answers, as it does for every other
- * request.
+ * request. A light node that failed gets no caller until it answers a head
+ * read of our own with a result.
  */
 export default async function serveLight(
   req: Request,
@@ -99,38 +119,46 @@ export default async function serveLight(
 ) {
   const { network } = (req as any)._node;
   const light = lightNodes[network];
-  if (!light || !LIGHT_NODE_CLIENTS.has(req.query.client as string)) {
+  if (
+    !light ||
+    req.method !== 'POST' ||
+    !LIGHT_NODE_CLIENTS.has(req.query.client as string)
+  ) {
     return next();
   }
 
   const { id, method, params } = req.body;
   let outcome = 'main';
   if (isLightRead(req.body)) {
-    outcome = 'paused';
-    if (Date.now() >= (pausedUntil.get(light) ?? 0)) {
+    const nextCheck = pausedUntil.get(network);
+    if (nextCheck === undefined) {
       try {
-        // Fixed id and only the JSON-RPC fields, the caller's id is put back
-        const json = await post(light, {
-          jsonrpc: '2.0',
-          id: 1,
-          method,
-          params: params ?? []
-        });
-        const hasResult = Object.hasOwn(json ?? {}, 'result');
-        if (hasResult && json.error === undefined) {
+        const answer = await ask(light, method, params ?? []);
+        if (answer) {
           lightNodeRequestCount.inc({ network, outcome: 'light' });
-          return res.json({ jsonrpc: '2.0', id, result: json.result });
+          // The caller's id is put back
+          return res.json({ jsonrpc: '2.0', id, result: answer.result });
         }
-        if (hasResult || !Number.isInteger(json?.error?.code)) {
-          throw failure('not an answer');
-        }
-        // It says what it cannot answer in full
         outcome = 'refused';
       } catch (err: any) {
         const reason = err.code ?? err.type ?? err.name;
         console.log(`[light] ${network} paused: ${JSON.stringify(reason)}`);
-        pausedUntil.set(light, Date.now() + PAUSE);
+        pausedUntil.set(network, Date.now() + PAUSE);
         outcome = 'failed';
+      }
+    } else {
+      outcome = 'paused';
+      if (Date.now() >= nextCheck) {
+        // No caller waits for a node that failed: a request of our own tells when it is back
+        pausedUntil.set(network, Date.now() + PAUSE);
+        ask(light, 'eth_blockNumber', []).then(
+          answer => {
+            // An error is not enough: it is up but does not follow the chain yet
+            if (answer && pausedUntil.delete(network))
+              console.log(`[light] ${network} back`);
+          },
+          () => undefined
+        );
       }
     }
   }
