@@ -3,24 +3,34 @@ import db from './db';
 import { nodesRefreshCount } from './metrics';
 import { sleep } from './utils';
 
-export let nodes = {};
+export let nodes: Record<string, string> = {};
+/** The light node of a network, when it has one. */
+export let lightNodes: Record<string, string> = {};
 
 const REFRESH_INTERVAL = 10e3; // 10 seconds
 let shouldStop = false;
 
-async function getNodes() {
+export async function getNodes() {
   const providers = await db.query('SELECT * FROM providers');
-  const nodes = await db.query(
-    'SELECT DISTINCT ON (network) * FROM nodes ORDER BY network, main DESC'
+  // SELECT *: works before and after the `light` column exists
+  const rows = await db.query(
+    'SELECT * FROM nodes ORDER BY network, main DESC'
   );
 
-  return nodes.reduce((result, node) => {
-    result[node.network] = providers.reduce(
+  // Without a prototype: a network can have any name, also one every object has
+  const nodes: Record<string, string> = Object.create(null);
+  const lightNodes: Record<string, string> = Object.create(null);
+  for (const row of rows) {
+    const url = providers.reduce(
       (url, key) => url.replace(`\${${key.name.toUpperCase()}}`, key.api_key),
-      node.url
+      row.url
     );
-    return result;
-  }, {});
+    // A light node is never the main node of its network
+    if (row.light > 0) lightNodes[row.network] ??= url;
+    else nodes[row.network] ??= url;
+  }
+
+  return { nodes, lightNodes };
 }
 
 export async function run() {
@@ -28,7 +38,7 @@ export async function run() {
   while (!shouldStop) {
     try {
       nodesRefreshCount.inc();
-      nodes = await getNodes();
+      ({ nodes, lightNodes } = await getNodes());
     } catch (err) {
       console.error('[nodes] Error refreshing nodes:', err);
       capture(err);

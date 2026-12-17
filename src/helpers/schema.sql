@@ -10,6 +10,8 @@ CREATE TABLE nodes (
   network TEXT NOT NULL,
   provider BIGINT NOT NULL DEFAULT '0'::BIGINT,
   main SMALLINT NOT NULL DEFAULT '0'::SMALLINT,
+  -- 1 for a light node: it serves the head reads of its network, the main node the rest
+  light SMALLINT NOT NULL DEFAULT '0'::SMALLINT,
   CONSTRAINT nodes_pkey PRIMARY KEY (url)
 ) TABLESPACE pg_default;
 
