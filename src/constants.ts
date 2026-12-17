@@ -7,9 +7,6 @@ const SUBGRAPH_KEY = process.env.SUBGRAPH_KEY;
 // Timeout configuration
 export const REQUEST_TIMEOUT = 30e3; // 30 seconds
 
-/** Clients whose head reads go to the light node of a network: indexers that poll ranges at the head. */
-export const LIGHT_NODE_CLIENTS = new Set(['api']);
-
 export const RPC_CLIENTS = new Set([
   'api',
   'auction',

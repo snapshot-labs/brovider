@@ -2,7 +2,7 @@ import { Server } from 'http';
 import { AddressInfo } from 'net';
 import express from 'express';
 import request from 'supertest';
-import { isLightRead, pausedUntil } from './serveLight';
+import { pausedUntil } from './serveLight';
 import { lightNodeRequestCount } from '../helpers/metrics';
 import { lightNodes, nodes, stop } from '../helpers/nodes';
 import mountMiddleware from '../mountMiddleware';
@@ -187,34 +187,29 @@ describe('serveLight', () => {
       ['eth_call', [{ to: CONTRACT, data: '0x18160ddd' }, '0x442dbe5']],
       ['eth_getBalance', [CONTRACT, 'latest']],
       ['eth_getTransactionReceipt', [HASH]],
-      ['eth_getBlockByNumber', ['latest', true]],
-      ['eth_getBlockByNumber', ['pending', false]],
-      ['eth_getBlockByNumber', ['earliest', false]],
-      ['eth_getBlockByNumber', ['0x01', false]],
-      ['eth_getBlockByNumber', [1, false]],
-      ['eth_getBlockByNumber', ['latest']],
-      ['eth_getBlockByHash', ['0x1234', false]],
       ['eth_getLogs', [{ fromBlock: '0x1', toBlock: '0x2' }]],
       ['eth_getLogs', [{ blockHash: HASH }]],
       ['eth_getLogs', [{ address: [], blockHash: HASH }]],
-      ['eth_getLogs', [{ address: '0x12', blockHash: HASH }]],
+      ['eth_getLogs', [{ address: '', blockHash: HASH }]],
+      ['eth_getLogs', [{ address: 1, blockHash: HASH }]],
       ['eth_getLogs', []],
-      ['eth_blockNumber', ['latest']],
-      ['eth_blockNumber', { block: 'latest' }]
+      ['eth_getLogs', null],
+      ['eth_getLogs', { address: CONTRACT }]
     ])('%s %j goes to the main node only', async (method, params) => {
       const response = await send({ method, params });
 
       expect(response.body.result).toBe('from-main');
       expect(light.bodies).toHaveLength(0);
       expect(main.bodies).toEqual([{ jsonrpc: '2.0', id: 7, method, params }]);
-      expect(await outcomes()).toEqual({ main: 1 });
+      expect(await outcomes()).toEqual({});
     });
 
-    it('a request without an id goes to the main node only', () => {
-      expect(isLightRead({ method: 'eth_blockNumber' })).toBe(false);
-      expect(isLightRead({ id: null, method: 'eth_blockNumber' })).toBe(false);
-      expect(isLightRead({ id: 1.5, method: 'eth_blockNumber' })).toBe(false);
-      expect(isLightRead({ id: {}, method: 'eth_blockNumber' })).toBe(false);
+    it('a batch never reaches the light node', async () => {
+      const batch = [{ jsonrpc: '2.0', id: 7, method: 'eth_blockNumber' }];
+      await request(app).post(`/${NETWORK}?client=api`).send(batch);
+
+      expect(light.bodies).toHaveLength(0);
+      expect(await outcomes()).toEqual({});
     });
   });
 
