@@ -1,0 +1,8 @@
+[test]
+preload = ["./test/setup.ts"]
+timeout = 10000
+
+[fmt]
+singleQuote = true
+trailingComma = "none"
+arrowParens = "avoid"

@@ -1,11 +1,12 @@
+import { describe, expect, it, mock } from 'bun:test';
 import { NextFunction, Request, Response } from 'express';
 import createError from 'http-errors';
-import handleJsonParseError from './handleJsonParseError';
+import handleJsonParseError from '../../src/middlewares/handleJsonParseError';
 
 function run(err: any, path = '/1') {
-  const json = jest.fn();
-  const status = jest.fn(() => ({ json }));
-  const next = jest.fn();
+  const json = mock();
+  const status = mock(() => ({ json }));
+  const next = mock();
   const res = { status } as unknown as Response;
 
   handleJsonParseError(err, { path } as Request, res, next as NextFunction);

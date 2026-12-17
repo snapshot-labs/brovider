@@ -1,24 +1,23 @@
 import { Readable } from 'stream';
-import { S3 } from '@aws-sdk/client-s3';
-import { capture } from '@snapshot-labs/snapshot-sentry';
-import { get, set } from './aws';
-import { cacheHitCount } from './metrics';
+import { beforeEach, describe, expect, it, mock } from 'bun:test';
+import { cacheHitCount } from '../../src/helpers/metrics';
 
-jest.mock('@aws-sdk/client-s3', () => ({
-  S3: jest.fn().mockImplementation(() => ({
-    getObject: jest.fn(),
-    putObject: jest.fn()
-  }))
+const mockGetObject = mock();
+const mockPutObject = mock();
+const mockCapture = mock();
+
+mock.module('@aws-sdk/client-s3', () => ({
+  S3: function () {
+    return { getObject: mockGetObject, putObject: mockPutObject };
+  }
 }));
 
-jest.mock('@snapshot-labs/snapshot-sentry', () => ({
-  capture: jest.fn()
+mock.module('@snapshot-labs/snapshot-sentry', () => ({
+  capture: mockCapture
 }));
 
-const mockClient = (S3 as unknown as jest.Mock).mock.results[0].value;
-const mockGetObject = mockClient.getObject as jest.Mock;
-const mockPutObject = mockClient.putObject as jest.Mock;
-const mockCapture = capture as jest.Mock;
+// Loaded after the mocks: the module creates its S3 client when it is imported
+const { get, set } = await import('../../src/helpers/aws');
 
 function bodyStream(content: string) {
   return Readable.from([Buffer.from(content)]);
@@ -38,7 +37,7 @@ async function cacheStatusCount(status: string) {
 }
 
 beforeEach(() => {
-  jest.clearAllMocks();
+  mock.clearAllMocks();
 });
 
 describe('aws get()', () => {

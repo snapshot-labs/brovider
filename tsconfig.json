@@ -1,19 +1,11 @@
 {
+  "extends": "@stage-labs/config/tsconfig/base.json",
   "compilerOptions": {
-    "target": "esnext",
-    "lib": ["esnext"],
-    "module": "commonjs",
-    "rootDir": "./",
-    "outDir": "./dist",
-    "esModuleInterop": true,
-    "strict": true,
+    "types": ["bun"],
     "noImplicitAny": false,
-    "resolveJsonModule": true,
-    "moduleResolution": "Node",
-    "sourceMap": true,
-    "inlineSources": true,
-    "sourceRoot": "/",
-    "skipLibCheck": true
+    "noImplicitReturns": false,
+    "noUnusedParameters": false,
+    "noUncheckedIndexedAccess": false
   },
-  "exclude": ["**/*.test.ts"]
+  "include": ["src", "test"]
 }

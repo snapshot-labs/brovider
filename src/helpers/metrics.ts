@@ -1,6 +1,7 @@
 import init, { client } from '@snapshot-labs/snapshot-metrics';
 import { capture } from '@snapshot-labs/snapshot-sentry';
 import { Express, Request } from 'express';
+import { Server } from 'node:http';
 
 export default function initMetrics(app: Express) {
   init(app, {
@@ -22,6 +23,22 @@ export default function initMetrics(app: Express) {
     errorHandler: capture,
     promBundleOptions: {
       buckets: [0.03, 0.3, 1.5, 3, 5, 7, 10]
+    }
+  });
+}
+
+/** snapshot-metrics reads `server._connections`, which Bun does not have. */
+export function countConnections(server: Server) {
+  client.register.removeSingleMetric('express_open_connections_size');
+  new client.Gauge({
+    name: 'express_open_connections_size',
+    help: 'Number of open connections on the express instance.',
+    async collect() {
+      this.set(
+        await new Promise<number>(resolve =>
+          server.getConnections((_, count) => resolve(count))
+        )
+      );
     }
   });
 }

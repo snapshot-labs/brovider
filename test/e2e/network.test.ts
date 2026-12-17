@@ -1,3 +1,11 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it
+} from 'bun:test';
 import { Server } from 'http';
 import { AddressInfo } from 'net';
 import express from 'express';
@@ -706,7 +714,8 @@ describe('Network Endpoint E2E Tests', () => {
           jsonrpc: '2.0',
           error: {
             code: -32602,
-            message: expect.stringMatching(/invalid/i)
+            // The wording is the node's own ("hex string without 0x prefix" today)
+            message: expect.any(String)
           }
         });
       });

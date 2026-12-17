@@ -1,8 +1,7 @@
-import 'dotenv/config';
 import './instrument';
 import { fallbackLogger } from '@snapshot-labs/snapshot-sentry';
 import express from 'express';
-import initMetrics from './helpers/metrics';
+import initMetrics, { countConnections } from './helpers/metrics';
 import { run as loadData } from './helpers/nodes';
 import { initSentryFilters } from './helpers/sentry';
 import mountMiddleware from './mountMiddleware';
@@ -29,4 +28,6 @@ app.get('/', (req, res) => {
 
 fallbackLogger(app);
 
-app.listen(PORT, () => console.log(`Listening at http://localhost:${PORT}`));
+countConnections(
+  app.listen(PORT, () => console.log(`Listening at http://localhost:${PORT}`))
+);
