@@ -1,9 +1,6 @@
 import { createHash } from 'crypto';
-import https from 'node:https';
-import fetch, { RequestInit, Response } from 'node-fetch';
 
 const DEFAULT_FETCH_TIMEOUT = 30000;
-const httpsAgent = new https.Agent({ keepAlive: true });
 
 export async function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -28,7 +25,6 @@ export const fetchWithKeepAlive = async (
 
   try {
     const response = await fetch(uri, {
-      agent: httpsAgent,
       signal: controller.signal,
       ...fetchOptions
     });

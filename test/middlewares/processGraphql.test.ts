@@ -1,20 +1,27 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock
+} from 'bun:test';
 import { NextFunction, Request, Response } from 'express';
-import { get, set } from '../helpers/aws';
-import { fetchWithKeepAlive } from '../helpers/utils';
+import * as utils from '../../src/helpers/utils';
 
-jest.mock('../helpers/aws', () => ({
-  get: jest.fn(),
-  set: jest.fn()
+const mockGet = mock();
+const mockSet = mock();
+const mockFetchWithKeepAlive = mock();
+const actualUtils = { ...utils };
+
+mock.module('../../src/helpers/aws', () => ({ get: mockGet, set: mockSet }));
+
+mock.module('../../src/helpers/utils', () => ({
+  ...actualUtils,
+  fetchWithKeepAlive: mockFetchWithKeepAlive
 }));
 
-jest.mock('../helpers/utils', () => ({
-  ...jest.requireActual('../helpers/utils'),
-  fetchWithKeepAlive: jest.fn()
-}));
-
-const mockGet = jest.mocked(get);
-const mockSet = jest.mocked(set);
-const mockFetchWithKeepAlive = jest.mocked(fetchWithKeepAlive);
 const cachedResponses = new Map<string, any>();
 const upstreamResponse = { data: { items: [] } };
 const awsRegion = process.env.AWS_REGION;
@@ -33,8 +40,8 @@ function response() {
 }
 
 async function execute(query: string, variables: Record<string, unknown> = {}) {
-  const json = jest.fn();
-  const next = jest.fn();
+  const json = mock();
+  const next = mock();
   const req = {
     body: { query, variables },
     _subgraph_url: { url: 'https://example.com/graphql' }
@@ -60,7 +67,8 @@ async function expectNoPersistentCache(
 
 beforeAll(async () => {
   process.env.AWS_REGION = 'test-region';
-  processGraphql = (await import('./processGraphql')).default;
+  processGraphql = (await import('../../src/middlewares/processGraphql'))
+    .default;
 });
 
 afterAll(() => {
@@ -73,7 +81,7 @@ afterAll(() => {
 
 beforeEach(() => {
   cachedResponses.clear();
-  jest.clearAllMocks();
+  mock.clearAllMocks();
   mockGet.mockImplementation(async key => cachedResponses.get(key));
   mockSet.mockImplementation(async (key, value) => {
     cachedResponses.set(key, value);
@@ -272,8 +280,8 @@ describe('processGraphql caching', () => {
     const query = '{ items(block: { number: 789 }) { id } }';
     mockGet.mockResolvedValueOnce(0);
 
-    const json = jest.fn();
-    const next = jest.fn();
+    const json = mock();
+    const next = mock();
     const req = {
       body: { query, variables: {} },
       _subgraph_url: { url: 'https://example.com/graphql' }
