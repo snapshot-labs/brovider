@@ -1,7 +1,11 @@
 import db from './db';
 import { getNodes } from './nodes';
 
-jest.mock('./db', () => ({ __esModule: true, default: { query: jest.fn() } }));
+// Empty tables until a test sets them: the refresh loop of the test setup reads them too
+jest.mock('./db', () => ({
+  __esModule: true,
+  default: { query: jest.fn(async () => []) }
+}));
 
 function mockTables(nodes: object[], providers: object[] = []) {
   (db.query as jest.Mock).mockImplementation(async (sql: string) =>
