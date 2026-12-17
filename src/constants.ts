@@ -15,6 +15,7 @@ export const RPC_CLIENTS = new Set([
   'highlight',
   'mana',
   'mcp',
+  'schnaps-api',
   'score-api',
   'sequencer',
   'sidekick',

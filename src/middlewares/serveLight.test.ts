@@ -148,11 +148,22 @@ describe('serveLight', () => {
     });
   });
 
+  it.each(['api', 'schnaps-api'])(
+    'answers the indexer %s from the light node',
+    async client => {
+      const response = await send({ method: 'eth_blockNumber' }, client);
+
+      expect(response.body.result).toBe('from-light');
+      expect(main.bodies).toHaveLength(0);
+    }
+  );
+
   describe('what stays on the main node', () => {
     it.each([
       ['another client', 'ui'],
       ['no client', null],
-      ['an inherited key as client', 'constructor']
+      ['an inherited key as client', 'constructor'],
+      ['a client named twice', 'api&client=schnaps-api']
     ])('%s never reaches the light node', async (_, client) => {
       const response = await send({ method: 'eth_blockNumber' }, client);
 
