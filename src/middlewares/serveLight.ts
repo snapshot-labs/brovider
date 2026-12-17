@@ -9,6 +9,8 @@ import { lightNodes } from '../helpers/nodes';
 const TIMEOUT = 2e3;
 /** A light node that failed to answer is left alone for this long, then checked. */
 const PAUSE = 10e3;
+/** Our indexers: the callers whose head reads go to the light node. */
+const CLIENTS = new Set(['api', 'schnaps-api']);
 /** The reads an indexer makes at the chain head. */
 const METHODS = new Set([
   'eth_blockNumber',
@@ -55,7 +57,7 @@ async function ask(url: string, method: string, params: unknown) {
 }
 
 /**
- * Head reads of the API indexer go to the light node of the network (a `light`
+ * Head reads of our indexers go to the light node of the network (a `light`
  * row in `nodes`), which follows the chain head from the peer network, proves
  * what it answers and returns an error for everything it cannot answer in full.
  *
@@ -70,9 +72,8 @@ export default async function serveLight(
 ) {
   const { network } = (req as any)._node;
   const light = lightNodes[network];
-  if (!light || req.method !== 'POST' || req.query.client !== 'api') {
-    return next();
-  }
+  const isIndexer = CLIENTS.has(req.query.client as string);
+  if (!light || req.method !== 'POST' || !isIndexer) return next();
 
   const { id, method, params } = req.body;
   // Logs need an address: without one the light node would have to prove every block
