@@ -11,12 +11,11 @@ const TIMEOUT = 2e3;
 const PAUSE = 10e3;
 /** Our indexers: the callers whose head reads go to the light node. */
 const CLIENTS = new Set(['api', 'schnaps-api']);
-/** The reads an indexer makes at the chain head. */
+/** The block reads an indexer makes at the chain head. Events are not in a block: they stay on the main node. */
 const METHODS = new Set([
   'eth_blockNumber',
   'eth_getBlockByNumber',
-  'eth_getBlockByHash',
-  'eth_getLogs'
+  'eth_getBlockByHash'
 ]);
 
 const agents = {
@@ -57,9 +56,9 @@ async function ask(url: string, method: string, params: unknown) {
 }
 
 /**
- * Head reads of our indexers go to the light node of the network (a `light`
- * row in `nodes`), which follows the chain head from the peer network, proves
- * what it answers and returns an error for everything it cannot answer in full.
+ * Block reads of our indexers at the chain head go to the light node of the
+ * network (a `light` row in `nodes`), which follows the chain head from the
+ * peer network and returns an error for everything it cannot answer in full.
  *
  * Only a result is used. On any error, timeout or bad answer the main node
  * answers, as it does for every other request. A light node that failed gets
@@ -76,11 +75,7 @@ export default async function serveLight(
   if (!light || req.method !== 'POST' || !isIndexer) return next();
 
   const { id, method, params } = req.body;
-  // Logs need an address: without one the light node would have to prove every block
-  const isRead =
-    METHODS.has(method) &&
-    (method !== 'eth_getLogs' || params?.[0]?.address?.length > 0);
-  if (!isRead) return next();
+  if (!METHODS.has(method)) return next();
 
   let outcome = 'paused';
   const nextCheck = pausedUntil.get(network);

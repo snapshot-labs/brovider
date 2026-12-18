@@ -100,13 +100,7 @@ describe('serveLight', () => {
       ['eth_blockNumber', undefined],
       ['eth_getBlockByNumber', ['0x442dbe5', false]],
       ['eth_getBlockByNumber', ['latest', false]],
-      ['eth_getBlockByNumber', ['finalized', false]],
-      ['eth_getBlockByHash', [HASH, false]],
-      [
-        'eth_getLogs',
-        [{ address: CONTRACT, fromBlock: '0x1', toBlock: '0x2' }]
-      ],
-      ['eth_getLogs', [{ address: [CONTRACT], blockHash: HASH, topics: [] }]]
+      ['eth_getBlockByHash', [HASH, false]]
     ])('%s %j is answered by the light node', async (method, params) => {
       const response = await send({ method, params }).expect(200);
 
@@ -198,6 +192,13 @@ describe('serveLight', () => {
       ['eth_call', [{ to: CONTRACT, data: '0x18160ddd' }, '0x442dbe5']],
       ['eth_getBalance', [CONTRACT, 'latest']],
       ['eth_getTransactionReceipt', [HASH]],
+      ['eth_getBlockReceipts', [HASH]],
+      // Events, with or without an address: the light node holds blocks only
+      [
+        'eth_getLogs',
+        [{ address: CONTRACT, fromBlock: '0x1', toBlock: '0x2' }]
+      ],
+      ['eth_getLogs', [{ address: [CONTRACT], blockHash: HASH, topics: [] }]],
       ['eth_getLogs', [{ fromBlock: '0x1', toBlock: '0x2' }]],
       ['eth_getLogs', [{ blockHash: HASH }]],
       ['eth_getLogs', [{ address: [], blockHash: HASH }]],
@@ -244,6 +245,19 @@ describe('serveLight', () => {
         expect((await send({ method: 'eth_blockNumber' })).body.result).toBe(
           'from-light'
         );
+      }
+    );
+
+    it.each(['safe', 'finalized'])(
+      'a %s block, which the light node refuses, is answered by the main node',
+      async tag => {
+        onLight = error(-32004);
+        const response = await send({
+          method: 'eth_getBlockByNumber',
+          params: [tag, false]
+        }).expect(200);
+        expect(response.body.result).toBe('from-main');
+        expect(await outcomes()).toEqual({ refused: 1 });
       }
     );
 
@@ -330,12 +344,19 @@ describe('serveLight', () => {
       await send({ method: 'eth_blockNumber' }).expect(200);
       expect(await outcomes()).toEqual({ failed: 1 });
 
-      // The pause is over and the light node still does not answer
+      // The pause is over: a request the light node never gets does not check on it
       later(11e3);
+      await send({
+        method: 'eth_getLogs',
+        params: [{ blockHash: HASH }]
+      }).expect(200);
+      expect(light.bodies).toHaveLength(1);
+
+      // The light node still does not answer
       const started = performance.now();
       const second = await send({
-        method: 'eth_getLogs',
-        params: [{ address: CONTRACT, blockHash: HASH }]
+        method: 'eth_getBlockByHash',
+        params: [HASH, false]
       }).expect(200);
       expect(second.body.result).toBe('from-main');
       expect(performance.now() - started).toBeLessThan(1000);
