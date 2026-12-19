@@ -39,8 +39,8 @@ export const requestDeduplicatorSize = new client.Gauge({
 
 export const rpcRequestCount = new client.Counter({
   name: 'rpc_request_count',
-  help: 'Number of proxied RPC requests',
-  labelNames: ['network', 'client', 'rpc_method']
+  help: 'Number of proxied RPC requests, by the Keycard key they carry (key): none, unverified (before Keycard answered), service (a key of ours, client is its name) or external',
+  labelNames: ['network', 'client', 'rpc_method', 'key']
 });
 
 export const nodesRefreshCount = new client.Counter({
