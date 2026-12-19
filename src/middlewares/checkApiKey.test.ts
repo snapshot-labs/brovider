@@ -11,6 +11,7 @@ const NETWORK = '8453';
 const SERVICE_KEY = 'a'.repeat(64);
 const OUTSIDE_KEY = 'b'.repeat(64);
 const ODD_NAME_KEY = 'c'.repeat(64);
+const PUBLIC_KEY = 'd'.repeat(64);
 const SECRET = 'keycard-secret';
 
 type Call = { method: string; params: any; secret?: string };
@@ -73,6 +74,14 @@ describe('checkApiKey', () => {
     }
   };
 
+  const withPublicKey = structuredClone(keyList);
+  withPublicKey.body.result.brovider.key_counts[PUBLIC_KEY] = {
+    tier: 0,
+    month: 0,
+    name: 'public',
+    admin: true
+  };
+
   const refused = {
     status: 401,
     body: { jsonrpc: '2.0', error: { code: 401, data: 'App is not allowed' } }
@@ -102,6 +111,7 @@ describe('checkApiKey', () => {
     ({ server: keycardServer, url } = await listen(fakeKeycard));
     process.env.KEYCARD_URL = url;
     process.env.KEYCARD_SECRET = SECRET;
+    process.env.PUBLIC_API_KEY = PUBLIC_KEY;
     ({ server: nodeServer, url } = await listen(fakeNode));
     (nodes as Record<string, string>)[NETWORK] = `${url}/rpc?token=node`;
 
@@ -128,6 +138,7 @@ describe('checkApiKey', () => {
   afterAll(async () => {
     delete process.env.KEYCARD_URL;
     delete process.env.KEYCARD_SECRET;
+    delete process.env.PUBLIC_API_KEY;
     delete (nodes as Record<string, string>)[NETWORK];
     for (const server of [keycardServer, nodeServer]) {
       server.closeAllConnections();
@@ -172,6 +183,23 @@ describe('checkApiKey', () => {
 
       expect(await labels()).toEqual([{ client: 'ui', key: 'none', value: 1 }]);
       expect(await reported()).toEqual([]);
+    });
+
+    it('counts the requests without a key under the public key', async () => {
+      onKeycard = () => withPublicKey;
+      await keycard.getKeys();
+
+      await send(`/${NETWORK}?client=ui`).expect(200);
+      await send(`/${NETWORK}?apiKey=`).expect(200);
+
+      expect(nodeCalls).toHaveLength(2);
+      expect(await labels()).toEqual([
+        { client: 'ui', key: 'none', value: 1 },
+        { client: 'none', key: 'none', value: 1 }
+      ]);
+      expect(await reported()).toEqual([{ [PUBLIC_KEY]: 2 }]);
+      onKeycard = () => keyList;
+      await keycard.getKeys();
     });
 
     it('serves an empty key as no key', async () => {
