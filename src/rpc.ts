@@ -1,6 +1,7 @@
 import express from 'express';
 import proxy from 'express-http-proxy';
 import { REQUEST_TIMEOUT } from './constants';
+import checkApiKey from './middlewares/checkApiKey';
 import processGraphql from './middlewares/processGraphql';
 import serveLight from './middlewares/serveLight';
 import setGraphqlUrl from './middlewares/setGraphqlUrl';
@@ -21,6 +22,7 @@ router.post(
 router.use(
   /^\/([^\/]+)$/,
   validateJsonRpc,
+  checkApiKey,
   withCachedChainId,
   setNode,
   serveLight,
@@ -28,10 +30,14 @@ router.use(
     timeout: REQUEST_TIMEOUT,
     memoizeHost: false,
     proxyReqPathResolver: (req: any) => req._node.path,
-    proxyReqOptDecorator: (proxyReqOpts: any, srcReq: any) => ({
-      ...proxyReqOpts,
-      headers: { ...proxyReqOpts.headers, ...srcReq._node.headers }
-    })
+    proxyReqOptDecorator: (proxyReqOpts: any, srcReq: any) => {
+      // The caller's key is for brovider only, never for a provider
+      delete proxyReqOpts.headers['x-api-key'];
+      return {
+        ...proxyReqOpts,
+        headers: { ...proxyReqOpts.headers, ...srcReq._node.headers }
+      };
+    }
   })
 );
 

@@ -52,8 +52,10 @@ export default function setNode(
 
   rpcRequestCount.inc({
     network,
-    client: metricLabel(req.query.client, RPC_CLIENTS),
-    rpc_method: metricLabel(method, RPC_METHODS)
+    // The name of our service's key, else the `client` it says it is
+    client: metricLabel(res.locals.client ?? req.query.client, RPC_CLIENTS),
+    rpc_method: metricLabel(method, RPC_METHODS),
+    key: res.locals.key ?? 'none'
   });
 
   (req as any)._node = {

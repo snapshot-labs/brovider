@@ -460,7 +460,13 @@ describe('Network Endpoint E2E Tests', () => {
           .expect(200);
 
         expect(await collectCounts()).toEqual([
-          { network: '1', client: 'ui', rpc_method: 'eth_call', value: 1 }
+          {
+            network: '1',
+            client: 'ui',
+            rpc_method: 'eth_call',
+            key: 'none',
+            value: 1
+          }
         ]);
       });
 
@@ -473,7 +479,13 @@ describe('Network Endpoint E2E Tests', () => {
             .expect(200);
 
           expect(await collectCounts()).toEqual([
-            { network: '1', client, rpc_method: 'eth_call', value: 1 }
+            {
+              network: '1',
+              client,
+              rpc_method: 'eth_call',
+              key: 'none',
+              value: 1
+            }
           ]);
         }
       );
@@ -488,7 +500,13 @@ describe('Network Endpoint E2E Tests', () => {
           .expect(200);
 
         expect(await collectCounts()).toEqual([
-          { network: '1', client: 'other', rpc_method: 'eth_call', value: 1 }
+          {
+            network: '1',
+            client: 'other',
+            rpc_method: 'eth_call',
+            key: 'none',
+            value: 1
+          }
         ]);
       });
 
@@ -499,7 +517,13 @@ describe('Network Endpoint E2E Tests', () => {
           .expect(200);
 
         expect(await collectCounts()).toEqual([
-          { network: '1', client: 'none', rpc_method: 'eth_call', value: 1 }
+          {
+            network: '1',
+            client: 'none',
+            rpc_method: 'eth_call',
+            key: 'none',
+            value: 1
+          }
         ]);
       });
 
@@ -510,7 +534,13 @@ describe('Network Endpoint E2E Tests', () => {
           .expect(200);
 
         expect(await collectCounts()).toEqual([
-          { network: '1', client: 'ui', rpc_method: 'other', value: 1 }
+          {
+            network: '1',
+            client: 'ui',
+            rpc_method: 'other',
+            key: 'none',
+            value: 1
+          }
         ]);
       });
 
