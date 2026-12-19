@@ -2,7 +2,6 @@ import 'dotenv/config';
 import './instrument';
 import { fallbackLogger } from '@snapshot-labs/snapshot-sentry';
 import express from 'express';
-import { run as runKeycard } from './helpers/keycard';
 import initMetrics from './helpers/metrics';
 import { run as loadData } from './helpers/nodes';
 import { initSentryFilters } from './helpers/sentry';
@@ -16,7 +15,6 @@ const PORT = process.env.PORT || 3000;
 initSentryFilters();
 initMetrics(app);
 loadData();
-runKeycard();
 
 app.disable('x-powered-by');
 mountMiddleware(app);

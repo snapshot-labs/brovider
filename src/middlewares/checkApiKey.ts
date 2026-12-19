@@ -1,5 +1,11 @@
+import { Keycard } from '@snapshot-labs/keycard';
 import { NextFunction, Request, Response } from 'express';
-import { apiKeys, counts } from '../helpers/keycard';
+
+export const keycard = new Keycard({
+  app: 'brovider',
+  secret: process.env.KEYCARD_SECRET,
+  URL: process.env.KEYCARD_URL
+});
 
 /**
  * Checks the Keycard API key of a request, sent as an `x-api-key` header or an
@@ -18,20 +24,19 @@ export default function checkApiKey(
   const value = req.get('x-api-key') ?? req.query.apiKey;
   res.locals.key = 'none';
   if (!value) return next();
-  if (!apiKeys) {
+  if (!keycard.configured) {
     res.locals.key = 'unverified';
     return next();
   }
 
-  if (typeof value !== 'string' || !apiKeys.has(value)) {
+  const { valid, name, admin } = keycard.logReq(value as string);
+  if (!valid) {
     const { jsonrpc, id } = req.body;
     return res
       .status(401)
       .json({ jsonrpc, id, error: { code: 401, message: 'Invalid API key' } });
   }
 
-  const { name, admin } = apiKeys.get(value)!;
-  counts.set(value, (counts.get(value) ?? 0) + 1);
   res.locals.key = admin ? 'service' : 'external';
   if (admin) res.locals.client = name;
   next();

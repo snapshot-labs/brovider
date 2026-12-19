@@ -1,8 +1,8 @@
 import { IncomingHttpHeaders, Server } from 'http';
 import { AddressInfo } from 'net';
+import { Keycard } from '@snapshot-labs/keycard';
 import express from 'express';
 import request from 'supertest';
-import * as Keycard from '../helpers/keycard';
 import { rpcRequestCount } from '../helpers/metrics';
 import { nodes, stop } from '../helpers/nodes';
 import mountMiddleware from '../mountMiddleware';
@@ -32,7 +32,7 @@ describe('checkApiKey', () => {
   let onKeycard: (call: Call) => { status: number; body: unknown } | 'hang';
   let keycardServer: Server;
   let nodeServer: Server;
-  let keycard: typeof Keycard;
+  let keycard: Keycard;
 
   const send = (
     path: string,
@@ -43,6 +43,11 @@ describe('checkApiKey', () => {
       .post(path)
       .set(headers)
       .send({ jsonrpc: '2.0', id: 7, method: 'eth_call', params: [], ...body });
+  const reported = async () => {
+    keycardCalls.length = 0;
+    await keycard.flush();
+    return keycardCalls.map(c => c.params.counts);
+  };
   const labels = async () =>
     (await rpcRequestCount.get()).values.map(({ labels, value }) => ({
       client: labels.client,
@@ -66,6 +71,11 @@ describe('checkApiKey', () => {
         }
       }
     }
+  };
+
+  const refused = {
+    status: 401,
+    body: { jsonrpc: '2.0', error: { code: 401, data: 'App is not allowed' } }
   };
 
   beforeAll(async () => {
@@ -95,7 +105,10 @@ describe('checkApiKey', () => {
     ({ server: nodeServer, url } = await listen(fakeNode));
     (nodes as Record<string, string>)[NETWORK] = `${url}/rpc?token=node`;
 
-    keycard = await import('../helpers/keycard');
+    // Keycard refuses the app until the tests say otherwise
+    onKeycard = () => refused;
+    ({ keycard } = await import('./checkApiKey'));
+    await new Promise(r => setTimeout(r, 100));
     mountMiddleware(app);
     app.use('/', (await import('../rpc')).default);
   });
@@ -105,6 +118,11 @@ describe('checkApiKey', () => {
     nodeCalls.length = 0;
     rpcRequestCount.reset();
     onKeycard = () => keyList;
+  });
+
+  afterEach(async () => {
+    onKeycard = () => keyList;
+    await keycard.flush().catch(() => {});
   });
 
   afterAll(async () => {
@@ -119,14 +137,8 @@ describe('checkApiKey', () => {
 
   describe('before Keycard answered', () => {
     it('serves any key as unverified, also when Keycard refuses the app', async () => {
-      onKeycard = () => ({
-        status: 401,
-        body: {
-          jsonrpc: '2.0',
-          error: { code: 401, data: 'App is not allowed' }
-        }
-      });
-      await expect(keycard.refresh()).rejects.toThrow('App is not allowed');
+      onKeycard = () => refused;
+      await expect(keycard.getKeys()).rejects.toThrow('App is not allowed');
 
       await send(`/${NETWORK}?client=api`, { 'x-api-key': 'anything' }).expect(
         200
@@ -136,19 +148,19 @@ describe('checkApiKey', () => {
       expect(await labels()).toEqual([
         { client: 'api', key: 'unverified', value: 1 }
       ]);
-      expect(keycard.counts.size).toBe(0);
+      expect(await reported()).toEqual([]);
     });
   });
 
   describe('once Keycard answered', () => {
     beforeAll(async () => {
       onKeycard = () => keyList;
-      await keycard.refresh();
-      keycard.counts.clear();
+      await keycard.getKeys();
+      await keycard.flush();
     });
 
     it('reads the keys of the brovider app with the secret', async () => {
-      await keycard.refresh();
+      await keycard.getKeys();
 
       expect(keycardCalls).toEqual([
         { method: 'get_keys', params: { app: 'brovider' }, secret: SECRET }
@@ -159,7 +171,7 @@ describe('checkApiKey', () => {
       await send(`/${NETWORK}?client=ui`).expect(200);
 
       expect(await labels()).toEqual([{ client: 'ui', key: 'none', value: 1 }]);
-      expect(keycard.counts.size).toBe(0);
+      expect(await reported()).toEqual([]);
     });
 
     it('serves an empty key as no key', async () => {
@@ -182,8 +194,7 @@ describe('checkApiKey', () => {
         expect(await labels()).toEqual([
           { client: 'mana', key: 'service', value: 2 }
         ]);
-        expect(keycard.counts).toEqual(new Map([[SERVICE_KEY, 2]]));
-        keycard.counts.clear();
+        expect(await reported()).toEqual([{ [SERVICE_KEY]: 2 }]);
       }
     );
 
@@ -193,7 +204,6 @@ describe('checkApiKey', () => {
       expect(await labels()).toEqual([
         { client: 'other', key: 'service', value: 1 }
       ]);
-      keycard.counts.clear();
     });
 
     it('never takes the client name of a key that is not ours', async () => {
@@ -204,8 +214,7 @@ describe('checkApiKey', () => {
       expect(await labels()).toEqual([
         { client: 'ui', key: 'external', value: 1 }
       ]);
-      expect(keycard.counts).toEqual(new Map([[OUTSIDE_KEY, 1]]));
-      keycard.counts.clear();
+      expect(await reported()).toEqual([{ [OUTSIDE_KEY]: 1 }]);
     });
 
     it.each([
@@ -246,7 +255,7 @@ describe('checkApiKey', () => {
         });
         expect(nodeCalls).toHaveLength(0);
         expect(await labels()).toEqual([]);
-        expect(keycard.counts.size).toBe(0);
+        expect(await reported()).toEqual([]);
       }
     );
 
@@ -259,16 +268,14 @@ describe('checkApiKey', () => {
         '/rpc?token=node'
       ]);
       expect(JSON.stringify(nodeCalls)).not.toContain(SERVICE_KEY);
-      keycard.counts.clear();
     });
 
     it('keeps the last list when Keycard fails', async () => {
       onKeycard = () => ({ status: 500, body: { error: { data: 'down' } } });
-      await expect(keycard.refresh()).rejects.toThrow('get_keys status 500');
+      await expect(keycard.getKeys()).rejects.toThrow('get_keys failed: 500');
 
       await send(`/${NETWORK}`, { 'x-api-key': SERVICE_KEY }).expect(200);
       await send(`/${NETWORK}`, { 'x-api-key': 'wrong' }).expect(401);
-      keycard.counts.clear();
     });
 
     it('stops serving a key deleted in Keycard', async () => {
@@ -276,11 +283,11 @@ describe('checkApiKey', () => {
         status: 200,
         body: { result: { brovider: { key_counts: {}, limits: {}, reset: 0 } } }
       });
-      await keycard.refresh();
+      await keycard.getKeys();
 
       await send(`/${NETWORK}`, { 'x-api-key': SERVICE_KEY }).expect(401);
       onKeycard = () => keyList;
-      await keycard.refresh();
+      await keycard.getKeys();
     });
   });
 
@@ -291,8 +298,8 @@ describe('checkApiKey', () => {
       await send(`/${NETWORK}`, { 'x-api-key': OUTSIDE_KEY }).expect(200);
       onKeycard = () => ({ status: 200, body: { result: { success: true } } });
 
-      await keycard.report();
-      await keycard.report();
+      await keycard.flush();
+      await keycard.flush();
 
       expect(keycardCalls).toEqual([
         {
@@ -304,7 +311,6 @@ describe('checkApiKey', () => {
           secret: SECRET
         }
       ]);
-      expect(keycard.counts.size).toBe(0);
     });
 
     it('drops a batch Keycard did not take, and fails', async () => {
@@ -314,22 +320,22 @@ describe('checkApiKey', () => {
         body: { error: { data: 'Invalid counts' } }
       });
 
-      await expect(keycard.report()).rejects.toThrow(
-        'log_reqs status 400 Invalid counts'
+      await expect(keycard.flush()).rejects.toThrow(
+        'log_reqs failed: 400 Invalid counts'
       );
-      expect(keycard.counts.size).toBe(0);
+      onKeycard = () => keyList;
+      expect(await reported()).toEqual([]);
     });
 
     it('gives up on a Keycard that hangs, and serves keys meanwhile', async () => {
       onKeycard = () => 'hang';
       const started = Date.now();
-      const refreshing = keycard.refresh();
+      const refreshing = keycard.getKeys();
 
       await send(`/${NETWORK}`, { 'x-api-key': SERVICE_KEY }).expect(200);
-      await expect(refreshing).rejects.toThrow(/aborted/);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(9e3);
+      await expect(refreshing).rejects.toThrow(/abort|timeout/i);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(4.9e3);
       await send(`/${NETWORK}`, { 'x-api-key': SERVICE_KEY }).expect(200);
-      keycard.counts.clear();
     }, 15e3);
 
     it('fails on an unreachable Keycard and still serves keys', async () => {
@@ -337,8 +343,8 @@ describe('checkApiKey', () => {
       await new Promise(r => keycardServer.close(r));
 
       await send(`/${NETWORK}`, { 'x-api-key': SERVICE_KEY }).expect(200);
-      await expect(keycard.report()).rejects.toThrow('ECONNREFUSED');
-      await expect(keycard.refresh()).rejects.toThrow('ECONNREFUSED');
+      await expect(keycard.flush()).rejects.toThrow('fetch failed');
+      await expect(keycard.getKeys()).rejects.toThrow('fetch failed');
       await send(`/${NETWORK}`, { 'x-api-key': SERVICE_KEY }).expect(200);
     });
   });
