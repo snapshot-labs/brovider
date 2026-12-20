@@ -20,6 +20,7 @@ export const RPC_CLIENTS = new Set([
   'sequencer',
   'sidekick',
   'snapshot-relayer',
+  'split-delegation',
   'stamp',
   'sx.js',
   'ui',
