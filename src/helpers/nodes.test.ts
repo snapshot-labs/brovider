@@ -32,12 +32,15 @@ describe('getNodes', () => {
     mockTables([
       { network: '8453', url: 'https://light', main: 9, light: 1 },
       { network: '8453', url: 'https://main', main: 2, light: 0 },
-      { network: '84532', url: 'https://only-light', main: 1, light: 1 }
+      { network: '84532', url: 'https://only-light', main: 1, light: 2 }
     ]);
 
     expect(await getNodes()).toEqual({
       nodes: { '8453': 'https://main' },
-      lightNodes: { '8453': 'https://light', '84532': 'https://only-light' }
+      lightNodes: {
+        '8453': { url: 'https://light', hasEvents: false },
+        '84532': { url: 'https://only-light', hasEvents: true }
+      }
     });
   });
 
@@ -49,7 +52,10 @@ describe('getNodes', () => {
 
     const { nodes, lightNodes } = await getNodes();
     expect(nodes.constructor).toBe('https://main');
-    expect(lightNodes.toString).toBe('https://light');
+    expect(lightNodes.toString).toEqual({
+      url: 'https://light',
+      hasEvents: false
+    });
   });
 
   it('puts provider keys into the light node address too', async () => {
@@ -59,7 +65,7 @@ describe('getNodes', () => {
     );
 
     expect((await getNodes()).lightNodes).toEqual({
-      '8453': 'https://p2p/8453?key=abc'
+      '8453': { url: 'https://p2p/8453?key=abc', hasEvents: false }
     });
   });
 });

@@ -70,10 +70,10 @@ describe('serveLight', () => {
     light = await node(() => onLight);
     main = await node(() => onMain);
     (nodes as Record<string, string>)[NETWORK] = main.url;
-    lightNodes[NETWORK] = light.url;
   });
 
   beforeEach(() => {
+    lightNodes[NETWORK] = { url: light.url, hasEvents: false };
     light.bodies.length = 0;
     main.bodies.length = 0;
     onLight = result('from-light');
@@ -222,6 +222,114 @@ describe('serveLight', () => {
 
       expect(light.bodies).toHaveLength(0);
       expect(await outcomes()).toEqual({});
+    });
+  });
+
+  describe('events of a light node that serves them (light = 2)', () => {
+    const LOGS = [
+      { address: [CONTRACT], blockHash: HASH, topics: [] },
+      { address: CONTRACT, fromBlock: '0x442dbe0', toBlock: '0x442dbe5' },
+      { fromBlock: 'latest' }
+    ];
+
+    beforeEach(() => {
+      lightNodes[NETWORK].hasEvents = true;
+    });
+
+    it.each(LOGS)(
+      'eth_getLogs %j is answered by the light node',
+      async filter => {
+        const params = [filter];
+        onLight = result([{ logIndex: '0x0' }]);
+        const response = await send({ method: 'eth_getLogs', params });
+
+        expect(response.body).toEqual({
+          jsonrpc: '2.0',
+          id: 7,
+          result: [{ logIndex: '0x0' }]
+        });
+        expect(light.bodies).toEqual([
+          { jsonrpc: '2.0', id: 1, method: 'eth_getLogs', params }
+        ]);
+        expect(main.bodies).toHaveLength(0);
+        expect(await outcomes()).toEqual({ light: 1 });
+      }
+    );
+
+    it('an empty list is a result: no events in those blocks', async () => {
+      onLight = result([]);
+      const response = await send({ method: 'eth_getLogs', params: [LOGS[0]] });
+
+      expect(response.body.result).toEqual([]);
+      expect(main.bodies).toHaveLength(0);
+    });
+
+    it.each([
+      [-32001, 'a block hash it does not hold'],
+      [-32002, 'events not proven yet, or not following'],
+      [-32005, 'too many blocks or events'],
+      [4444, 'blocks older than its window']
+    ])(
+      'its error %d (%s) is never shown: the main node answers and the light node stays in use',
+      async code => {
+        onLight = error(code);
+        const response = await send({
+          method: 'eth_getLogs',
+          params: [LOGS[1]]
+        });
+
+        expect(response.body.result).toBe('from-main');
+        expect(main.bodies).toEqual([
+          { jsonrpc: '2.0', id: 7, method: 'eth_getLogs', params: [LOGS[1]] }
+        ]);
+        expect(await outcomes()).toEqual({ refused: 1 });
+        expect(pausedUntil.size).toBe(0);
+      }
+    );
+
+    it.each([
+      ['another client', 'ui'],
+      ['no client', null]
+    ])('%s stays on the main node', async (_, client) => {
+      const response = await send(
+        { method: 'eth_getLogs', params: [LOGS[0]] },
+        client
+      );
+
+      expect(response.body.result).toBe('from-main');
+      expect(light.bodies).toHaveLength(0);
+    });
+
+    it.each([
+      ['eth_call', [{ to: CONTRACT, data: '0x18160ddd' }, '0x442dbe5']],
+      ['eth_getTransactionReceipt', [HASH]],
+      ['eth_getBlockReceipts', [HASH]]
+    ])('%s still goes to the main node only', async (method, params) => {
+      const response = await send({ method, params });
+
+      expect(response.body.result).toBe('from-main');
+      expect(light.bodies).toHaveLength(0);
+    });
+
+    it('a batch of events never reaches the light node', async () => {
+      const batch = [
+        { jsonrpc: '2.0', id: 7, method: 'eth_getLogs', params: [LOGS[0]] }
+      ];
+      await request(app).post(`/${NETWORK}?client=api`).send(batch);
+
+      expect(light.bodies).toHaveLength(0);
+    });
+
+    it('a light node that fails on events is left alone for block reads too', async () => {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      onLight = () => ({ status: 500, body: 'boom' });
+      await send({ method: 'eth_getLogs', params: [LOGS[0]] }).expect(200);
+      const block = await send({ method: 'eth_blockNumber' }).expect(200);
+      log.mockRestore();
+
+      expect(block.body.result).toBe('from-main');
+      expect(light.bodies).toHaveLength(1);
+      expect(await outcomes()).toEqual({ failed: 1, paused: 1 });
     });
   });
 
@@ -389,9 +497,11 @@ describe('serveLight', () => {
 
     it('a light node that is down gives way to the main node, and its key stays out of the log', async () => {
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
-      lightNodes[NETWORK] = 'http://127.0.0.1:9/?key=secret';
+      lightNodes[NETWORK] = {
+        url: 'http://127.0.0.1:9/?key=secret',
+        hasEvents: false
+      };
       const response = await send({ method: 'eth_blockNumber' }).expect(200);
-      lightNodes[NETWORK] = light.url;
       const logged = JSON.stringify(log.mock.calls);
       log.mockRestore();
 

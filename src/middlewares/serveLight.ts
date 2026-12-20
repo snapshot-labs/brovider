@@ -11,7 +11,7 @@ const TIMEOUT = 2e3;
 const PAUSE = 10e3;
 /** Our indexers: the callers whose head reads go to the light node. */
 const CLIENTS = new Set(['api', 'schnaps-api']);
-/** The block reads an indexer makes at the chain head. Events are not in a block: they stay on the main node. */
+/** The block reads an indexer makes at the chain head. Events go to a light node only when it serves them (`light = 2`). */
 const METHODS = new Set([
   'eth_blockNumber',
   'eth_getBlockByNumber',
@@ -59,6 +59,7 @@ async function ask(url: string, method: string, params: unknown) {
  * Block reads of our indexers at the chain head go to the light node of the
  * network (a `light` row in `nodes`), which follows the chain head from the
  * peer network and returns an error for everything it cannot answer in full.
+ * Their events (`eth_getLogs`) go there too when the row has `light = 2`.
  *
  * Only a result is used. On any error, timeout or bad answer the main node
  * answers, as it does for every other request. A light node that failed gets
@@ -75,13 +76,14 @@ export default async function serveLight(
   if (!light || req.method !== 'POST' || !isIndexer) return next();
 
   const { id, method, params } = req.body;
-  if (!METHODS.has(method)) return next();
+  const isEvents = method === 'eth_getLogs' && light.hasEvents;
+  if (!METHODS.has(method) && !isEvents) return next();
 
   let outcome = 'paused';
   const nextCheck = pausedUntil.get(network);
   if (nextCheck === undefined) {
     try {
-      const answer = await ask(light, method, params ?? []);
+      const answer = await ask(light.url, method, params ?? []);
       if (answer) {
         lightNodeRequestCount.inc({ network, outcome: 'light' });
         // The caller's id is put back
@@ -98,7 +100,7 @@ export default async function serveLight(
   } else if (Date.now() >= nextCheck) {
     // No caller waits for a node that failed: a request of our own tells when it is back
     pausedUntil.set(network, Date.now() + PAUSE);
-    ask(light, 'eth_blockNumber', []).then(
+    ask(light.url, 'eth_blockNumber', []).then(
       answer => {
         // An error is not enough: it is up but does not follow the chain yet
         if (answer && pausedUntil.delete(network))
