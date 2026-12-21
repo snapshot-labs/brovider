@@ -334,6 +334,71 @@ describe('serveLight', () => {
     });
   });
 
+  describe('a large answer', () => {
+    const logs = Array.from({ length: 40 }, (_, i) => ({
+      address: CONTRACT,
+      blockHash: HASH,
+      logIndex: `0x${i.toString(16)}`,
+      data: '0x'
+    }));
+    const events = () =>
+      send({ method: 'eth_getLogs', params: [{ blockHash: HASH }] });
+
+    it('is sent as gzip to a caller that takes it', async () => {
+      onLight = result(logs);
+
+      const response = await events().expect(200);
+
+      expect(response.headers['content-encoding']).toBe('gzip');
+      expect(response.headers['content-type']).toBe(
+        'application/json; charset=utf-8'
+      );
+      expect(response.headers.vary).toContain('Accept-Encoding');
+      expect(response.body).toEqual({ jsonrpc: '2.0', id: 7, result: logs });
+      expect(await outcomes()).toEqual({ light: 1 });
+    });
+
+    it.each(['identity', 'gzip;q=0, deflate', ''])(
+      'stays as it is for a caller that sends Accept-Encoding "%s"',
+      async accept => {
+        onLight = result(logs);
+
+        const response = await events()
+          .set('Accept-Encoding', accept)
+          .expect(200);
+
+        expect(response.headers['content-encoding']).toBeUndefined();
+        expect(response.headers['content-type']).toBe(
+          'application/json; charset=utf-8'
+        );
+        expect(response.body).toEqual({ jsonrpc: '2.0', id: 7, result: logs });
+      }
+    );
+
+    it('a small one is never compressed', async () => {
+      const response = await send({ method: 'eth_blockNumber' }).expect(200);
+
+      expect(response.headers['content-encoding']).toBeUndefined();
+      expect(response.headers['content-type']).toBe(
+        'application/json; charset=utf-8'
+      );
+      expect(response.body).toEqual({
+        jsonrpc: '2.0',
+        id: 7,
+        result: 'from-light'
+      });
+    });
+
+    it('from the main node is passed on as the main node sent it', async () => {
+      onMain = result(logs);
+
+      const response = await events().query({ client: 'ui' }).expect(200);
+
+      expect(response.body).toEqual({ jsonrpc: '2.0', id: 7, result: logs });
+      expect(light.bodies).toHaveLength(0);
+    });
+  });
+
   describe('when the light node cannot answer', () => {
     it.each([4444, -32601, -32001, -32002, -32004, -32005, -32602])(
       'its error %d is never shown: the main node answers',
