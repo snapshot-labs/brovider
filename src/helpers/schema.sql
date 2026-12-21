@@ -11,7 +11,6 @@ CREATE TABLE nodes (
   provider BIGINT NOT NULL DEFAULT '0'::BIGINT,
   main SMALLINT NOT NULL DEFAULT '0'::SMALLINT,
   -- 1 for a light node: it serves the head reads of its network, the main node the rest
-  -- 2 for a light node that serves the events (eth_getLogs) of our indexers too
   light SMALLINT NOT NULL DEFAULT '0'::SMALLINT,
   CONSTRAINT nodes_pkey PRIMARY KEY (url)
 ) TABLESPACE pg_default;

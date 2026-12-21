@@ -70,10 +70,10 @@ describe('serveLight', () => {
     light = await node(() => onLight);
     main = await node(() => onMain);
     (nodes as Record<string, string>)[NETWORK] = main.url;
+    lightNodes[NETWORK] = light.url;
   });
 
   beforeEach(() => {
-    lightNodes[NETWORK] = { url: light.url, hasEvents: false };
     light.bodies.length = 0;
     main.bodies.length = 0;
     onLight = result('from-light');
@@ -193,17 +193,15 @@ describe('serveLight', () => {
       ['eth_getBalance', [CONTRACT, 'latest']],
       ['eth_getTransactionReceipt', [HASH]],
       ['eth_getBlockReceipts', [HASH]],
-      // Events, with or without an address: the light node holds blocks only
+      // Events of a range, with or without an address: only those of one block by hash go to the light node
       [
         'eth_getLogs',
         [{ address: CONTRACT, fromBlock: '0x1', toBlock: '0x2' }]
       ],
-      ['eth_getLogs', [{ address: [CONTRACT], blockHash: HASH, topics: [] }]],
       ['eth_getLogs', [{ fromBlock: '0x1', toBlock: '0x2' }]],
-      ['eth_getLogs', [{ blockHash: HASH }]],
-      ['eth_getLogs', [{ address: [], blockHash: HASH }]],
-      ['eth_getLogs', [{ address: '', blockHash: HASH }]],
-      ['eth_getLogs', [{ address: 1, blockHash: HASH }]],
+      ['eth_getLogs', [{ fromBlock: 'latest' }]],
+      ['eth_getLogs', [{}]],
+      ['eth_getLogs', [{ blockHash: 1 }]],
       ['eth_getLogs', []],
       ['eth_getLogs', null],
       ['eth_getLogs', { address: CONTRACT }]
@@ -216,27 +214,31 @@ describe('serveLight', () => {
       expect(await outcomes()).toEqual({});
     });
 
-    it('a batch never reaches the light node', async () => {
-      const batch = [{ jsonrpc: '2.0', id: 7, method: 'eth_blockNumber' }];
-      await request(app).post(`/${NETWORK}?client=api`).send(batch);
+    it.each([
+      [{ jsonrpc: '2.0', id: 7, method: 'eth_blockNumber' }],
+      [
+        {
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'eth_getLogs',
+          params: [{ blockHash: HASH }]
+        }
+      ]
+    ])('a batch never reaches the light node', async call => {
+      await request(app).post(`/${NETWORK}?client=api`).send([call]);
 
       expect(light.bodies).toHaveLength(0);
       expect(await outcomes()).toEqual({});
     });
   });
 
-  describe('events of a light node that serves them (light = 2)', () => {
-    const LOGS = [
-      { address: [CONTRACT], blockHash: HASH, topics: [] },
-      { address: CONTRACT, fromBlock: '0x442dbe0', toBlock: '0x442dbe5' },
-      { fromBlock: 'latest' }
+  describe('events of one block by its hash', () => {
+    const BY_HASH = [
+      { blockHash: HASH },
+      { address: [CONTRACT], blockHash: HASH, topics: [] }
     ];
 
-    beforeEach(() => {
-      lightNodes[NETWORK].hasEvents = true;
-    });
-
-    it.each(LOGS)(
+    it.each(BY_HASH)(
       'eth_getLogs %j is answered by the light node',
       async filter => {
         const params = [filter];
@@ -256,69 +258,37 @@ describe('serveLight', () => {
       }
     );
 
-    it('an empty list is a result: no events in those blocks', async () => {
+    it('an empty list is a result: no events in that block', async () => {
       onLight = result([]);
-      const response = await send({ method: 'eth_getLogs', params: [LOGS[0]] });
+      const response = await send({
+        method: 'eth_getLogs',
+        params: [BY_HASH[0]]
+      });
 
       expect(response.body.result).toEqual([]);
       expect(main.bodies).toHaveLength(0);
     });
 
     it.each([
-      [-32001, 'a block hash it does not hold'],
+      [-32001, 'a block it does not hold'],
       [-32002, 'events not proven yet, or not following'],
-      [-32005, 'too many blocks or events'],
-      [4444, 'blocks older than its window']
+      [-32000, 'unknown block (a public node)'],
+      [-32602, 'a filter it does not take']
     ])(
       'its error %d (%s) is never shown: the main node answers and the light node stays in use',
       async code => {
         onLight = error(code);
-        const response = await send({
-          method: 'eth_getLogs',
-          params: [LOGS[1]]
-        });
+        const params = [BY_HASH[1]];
+        const response = await send({ method: 'eth_getLogs', params });
 
         expect(response.body.result).toBe('from-main');
         expect(main.bodies).toEqual([
-          { jsonrpc: '2.0', id: 7, method: 'eth_getLogs', params: [LOGS[1]] }
+          { jsonrpc: '2.0', id: 7, method: 'eth_getLogs', params }
         ]);
         expect(await outcomes()).toEqual({ refused: 1 });
         expect(pausedUntil.size).toBe(0);
       }
     );
-
-    it.each([
-      ['another client', 'ui'],
-      ['no client', null]
-    ])('%s stays on the main node', async (_, client) => {
-      const response = await send(
-        { method: 'eth_getLogs', params: [LOGS[0]] },
-        client
-      );
-
-      expect(response.body.result).toBe('from-main');
-      expect(light.bodies).toHaveLength(0);
-    });
-
-    it.each([
-      ['eth_call', [{ to: CONTRACT, data: '0x18160ddd' }, '0x442dbe5']],
-      ['eth_getTransactionReceipt', [HASH]],
-      ['eth_getBlockReceipts', [HASH]]
-    ])('%s still goes to the main node only', async (method, params) => {
-      const response = await send({ method, params });
-
-      expect(response.body.result).toBe('from-main');
-      expect(light.bodies).toHaveLength(0);
-    });
-
-    it('a batch of events never reaches the light node', async () => {
-      const batch = [
-        { jsonrpc: '2.0', id: 7, method: 'eth_getLogs', params: [LOGS[0]] }
-      ];
-      await request(app).post(`/${NETWORK}?client=api`).send(batch);
-
-      expect(light.bodies).toHaveLength(0);
-    });
 
     it.each([null, {}, '0x', 0])(
       'events that are not a list (%j) are a bad answer: the main node answers and the light node is paused',
@@ -327,7 +297,7 @@ describe('serveLight', () => {
         onLight = result(value);
         const response = await send({
           method: 'eth_getLogs',
-          params: [LOGS[0]]
+          params: [BY_HASH[0]]
         });
         log.mockRestore();
 
@@ -337,10 +307,23 @@ describe('serveLight', () => {
       }
     );
 
+    it.each([
+      ['another client', 'ui'],
+      ['no client', null]
+    ])('%s stays on the main node', async (_, client) => {
+      const response = await send(
+        { method: 'eth_getLogs', params: [BY_HASH[0]] },
+        client
+      );
+
+      expect(response.body.result).toBe('from-main');
+      expect(light.bodies).toHaveLength(0);
+    });
+
     it('a light node that fails on events is left alone for block reads too', async () => {
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       onLight = () => ({ status: 500, body: 'boom' });
-      await send({ method: 'eth_getLogs', params: [LOGS[0]] }).expect(200);
+      await send({ method: 'eth_getLogs', params: [BY_HASH[0]] }).expect(200);
       const block = await send({ method: 'eth_blockNumber' }).expect(200);
       log.mockRestore();
 
@@ -473,7 +456,7 @@ describe('serveLight', () => {
       later(11e3);
       await send({
         method: 'eth_getLogs',
-        params: [{ blockHash: HASH }]
+        params: [{ fromBlock: '0x1', toBlock: '0x2' }]
       }).expect(200);
       expect(light.bodies).toHaveLength(1);
 
@@ -514,11 +497,9 @@ describe('serveLight', () => {
 
     it('a light node that is down gives way to the main node, and its key stays out of the log', async () => {
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
-      lightNodes[NETWORK] = {
-        url: 'http://127.0.0.1:9/?key=secret',
-        hasEvents: false
-      };
+      lightNodes[NETWORK] = 'http://127.0.0.1:9/?key=secret';
       const response = await send({ method: 'eth_blockNumber' }).expect(200);
+      lightNodes[NETWORK] = light.url;
       const logged = JSON.stringify(log.mock.calls);
       log.mockRestore();
 
