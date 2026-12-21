@@ -2,7 +2,7 @@ import { Server } from 'http';
 import { AddressInfo } from 'net';
 import express from 'express';
 import request from 'supertest';
-import { pausedUntil } from './serveLight';
+import { lastTimeout, pausedUntil } from './serveLight';
 import { lightNodeRequestCount } from '../helpers/metrics';
 import { lightNodes, nodes, stop } from '../helpers/nodes';
 import mountMiddleware from '../mountMiddleware';
@@ -80,6 +80,7 @@ describe('serveLight', () => {
     onMain = result('from-main');
     lightNodeRequestCount.reset();
     pausedUntil.clear();
+    lastTimeout.clear();
     now?.mockRestore();
   });
 
@@ -446,11 +447,52 @@ describe('serveLight', () => {
       expect(await outcomes()).toEqual({ failed: 1 });
     });
 
+    it('one slow answer is not a failed node: it is asked again, and paused only when slow twice in 30 s', async () => {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      const slow = async () => {
+        onLight = () => 'hang';
+        await send({ method: 'eth_blockNumber' }).expect(200);
+        onLight = result('from-light');
+        return (await send({ method: 'eth_blockNumber' })).body.result;
+      };
+
+      // Alone: the next request is answered by the light node
+      expect(await slow()).toBe('from-light');
+      expect(pausedUntil.size).toBe(0);
+      // Alone again, more than 30 s later
+      later(31e3);
+      expect(await slow()).toBe('from-light');
+      expect(pausedUntil.size).toBe(0);
+      // Slow again 20 s later: paused
+      later(20e3);
+      expect(await slow()).toBe('from-main');
+      expect(pausedUntil.size).toBe(1);
+      const logged = log.mock.calls.map(c => c[0]);
+      log.mockRestore();
+
+      expect(logged).toEqual([
+        `[light] ${NETWORK} slow: aborted`,
+        `[light] ${NETWORK} slow: aborted`,
+        `[light] ${NETWORK} paused: aborted`
+      ]);
+      const { values } = await lightNodeRequestCount.get();
+      expect(values.filter(v => v.labels.outcome === 'failed')).toEqual([
+        {
+          labels: { network: NETWORK, outcome: 'failed', reason: 'aborted' },
+          value: 3
+        }
+      ]);
+    }, 15e3);
+
     it('no caller waits again for a light node that failed: a request of our own tells when it is back', async () => {
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       onLight = () => 'hang';
-      await send({ method: 'eth_blockNumber' }).expect(200);
-      expect(await outcomes()).toEqual({ failed: 1 });
+      // Slow twice: a failed node
+      await Promise.all([
+        send({ method: 'eth_blockNumber' }).expect(200),
+        send({ method: 'eth_blockNumber' }).expect(200)
+      ]);
+      expect(await outcomes()).toEqual({ failed: 2 });
 
       // The pause is over: a request the light node never gets does not check on it
       later(11e3);
@@ -458,7 +500,7 @@ describe('serveLight', () => {
         method: 'eth_getLogs',
         params: [{ fromBlock: '0x1', toBlock: '0x2' }]
       }).expect(200);
-      expect(light.bodies).toHaveLength(1);
+      expect(light.bodies).toHaveLength(2);
 
       // The light node still does not answer
       const started = performance.now();
@@ -471,6 +513,7 @@ describe('serveLight', () => {
       // It got our own small request, not the caller's
       expect(light.bodies.map(b => b.method)).toEqual([
         'eth_blockNumber',
+        'eth_blockNumber',
         'eth_blockNumber'
       ]);
 
@@ -481,7 +524,7 @@ describe('serveLight', () => {
       await new Promise(r => setTimeout(r, 200));
       const still = await send({ method: 'eth_blockNumber' }).expect(200);
       expect(still.body.result).toBe('from-main');
-      expect(light.bodies).toHaveLength(3);
+      expect(light.bodies).toHaveLength(4);
 
       // It answers with a result: after the next check, callers are back on it
       onLight = result('from-light');
@@ -491,7 +534,7 @@ describe('serveLight', () => {
       await new Promise(r => setTimeout(r, 200));
       const fourth = await send({ method: 'eth_blockNumber' }).expect(200);
       expect(fourth.body.result).toBe('from-light');
-      expect(await outcomes()).toEqual({ failed: 1, paused: 4, light: 1 });
+      expect(await outcomes()).toEqual({ failed: 2, paused: 4, light: 1 });
       log.mockRestore();
     }, 15e3);
 

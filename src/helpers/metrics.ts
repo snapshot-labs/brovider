@@ -50,6 +50,6 @@ export const nodesRefreshCount = new client.Counter({
 
 export const lightNodeRequestCount = new client.Counter({
   name: 'rpc_light_node_request_count',
-  help: 'Head reads of the API indexer by outcome: light (served by the light node), or served by the main node: refused (the light node returned an error), failed, paused',
-  labelNames: ['network', 'outcome']
+  help: 'Head reads of the API indexer by outcome: light (served by the light node), or served by the main node: refused (the light node returned an error), failed (with the reason), paused',
+  labelNames: ['network', 'outcome', 'reason']
 });
