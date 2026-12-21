@@ -1,5 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { NextFunction, Request, Response } from 'express';
 import fetch from 'node-fetch';
 import { lightNodeRequestCount } from '../helpers/metrics';
@@ -9,6 +11,9 @@ import { lightNodes } from '../helpers/nodes';
 const TIMEOUT = 2e3;
 /** A light node that failed to answer is left alone for this long, then checked. */
 const PAUSE = 10e3;
+/** A light node answer at least this long is sent as gzip to a caller that takes it: the events of one block can be hundreds of KB. */
+const MIN_GZIP = 1024;
+const compress = promisify(gzip);
 /** Our indexers: the callers whose head reads go to the light node. */
 const CLIENTS = new Set(['api', 'schnaps-api']);
 /** The block reads an indexer makes at the chain head. Its events go there too, only those of one block by hash (`isEvents`). */
@@ -98,7 +103,17 @@ export default async function serveLight(
       if (answer) {
         lightNodeRequestCount.inc({ network, outcome: 'light' });
         // The caller's id is put back
-        return res.json({ jsonrpc: '2.0', id, result: answer.result });
+        const body = { jsonrpc: '2.0', id, result: answer.result };
+        res.vary('Accept-Encoding');
+        if (!req.acceptsEncodings('gzip')) return res.json(body);
+        const text = JSON.stringify(body);
+        // The fastest level: JSON of hex strings gets about 8 times smaller
+        const zipped =
+          text.length >= MIN_GZIP &&
+          (await compress(text, { level: 1 }).catch(() => undefined));
+        res.type('json');
+        if (!zipped) return res.send(text);
+        return res.set('Content-Encoding', 'gzip').send(zipped);
       }
       outcome = 'refused';
     } catch (err: any) {
