@@ -320,6 +320,23 @@ describe('serveLight', () => {
       expect(light.bodies).toHaveLength(0);
     });
 
+    it.each([null, {}, '0x', 0])(
+      'events that are not a list (%j) are a bad answer: the main node answers and the light node is paused',
+      async value => {
+        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+        onLight = result(value);
+        const response = await send({
+          method: 'eth_getLogs',
+          params: [LOGS[0]]
+        });
+        log.mockRestore();
+
+        expect(response.body.result).toBe('from-main');
+        expect(await outcomes()).toEqual({ failed: 1 });
+        expect(pausedUntil.size).toBe(1);
+      }
+    );
+
     it('a light node that fails on events is left alone for block reads too', async () => {
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       onLight = () => ({ status: 500, body: 'boom' });

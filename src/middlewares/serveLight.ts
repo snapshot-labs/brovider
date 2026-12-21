@@ -84,6 +84,9 @@ export default async function serveLight(
   if (nextCheck === undefined) {
     try {
       const answer = await ask(light.url, method, params ?? []);
+      // Events are a list: anything else is a bad answer
+      if (isEvents && answer && !Array.isArray(answer.result))
+        throw Object.assign(new Error(), { code: 'events not a list' });
       if (answer) {
         lightNodeRequestCount.inc({ network, outcome: 'light' });
         // The caller's id is put back
