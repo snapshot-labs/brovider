@@ -24,6 +24,10 @@ const agents = {
 };
 /** Networks whose light node failed, with the time of its next check. Callers do not use it. */
 export const pausedUntil = new Map<string, number>();
+/** One slow answer is not a node that is down: a timeout pauses the light node only when another one came within this long. */
+const SLOW_WINDOW = 30e3;
+/** Networks whose light node was too slow, with the time of its last timeout. */
+export const lastTimeout = new Map<string, number>();
 
 /**
  * The light node's result, or nothing when it returns an error (it says what it
@@ -64,7 +68,8 @@ async function ask(url: string, method: string, params: unknown) {
  *
  * Only a result is used. On any error, timeout or bad answer the main node
  * answers, as it does for every other request. A light node that failed gets
- * no caller until it answers a head read of our own with a result.
+ * no caller until it answers a head read of our own with a result. A single
+ * timeout is not a failed node: only that request goes to the main node.
  */
 export default async function serveLight(
   req: Request,
@@ -82,6 +87,7 @@ export default async function serveLight(
   if (!METHODS.has(method) && !isEvents) return next();
 
   let outcome = 'paused';
+  let reason: string | undefined;
   const nextCheck = pausedUntil.get(network);
   if (nextCheck === undefined) {
     try {
@@ -96,10 +102,16 @@ export default async function serveLight(
       }
       outcome = 'refused';
     } catch (err: any) {
+      reason = String(err.code ?? err.type ?? err.name);
+      const now = Date.now();
+      const isSlow = reason === 'aborted';
+      const isAlone =
+        isSlow && now - (lastTimeout.get(network) ?? 0) >= SLOW_WINDOW;
+      if (isSlow) lastTimeout.set(network, now);
+      if (!isAlone) pausedUntil.set(network, now + PAUSE);
       console.log(
-        `[light] ${network} paused: ${err.code ?? err.type ?? err.name}`
+        `[light] ${network} ${isAlone ? 'slow' : 'paused'}: ${reason}`
       );
-      pausedUntil.set(network, Date.now() + PAUSE);
       outcome = 'failed';
     }
   } else if (Date.now() >= nextCheck) {
@@ -115,6 +127,6 @@ export default async function serveLight(
     );
   }
 
-  lightNodeRequestCount.inc({ network, outcome });
+  lightNodeRequestCount.inc({ network, outcome, ...(reason && { reason }) });
   next();
 }
