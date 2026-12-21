@@ -11,7 +11,7 @@ const TIMEOUT = 2e3;
 const PAUSE = 10e3;
 /** Our indexers: the callers whose head reads go to the light node. */
 const CLIENTS = new Set(['api', 'schnaps-api']);
-/** The block reads an indexer makes at the chain head. Events are not in a block: they stay on the main node. */
+/** The block reads an indexer makes at the chain head. Its events go there too, only those of one block by hash (`isEvents`). */
 const METHODS = new Set([
   'eth_blockNumber',
   'eth_getBlockByNumber',
@@ -59,6 +59,8 @@ async function ask(url: string, method: string, params: unknown) {
  * Block reads of our indexers at the chain head go to the light node of the
  * network (a `light` row in `nodes`), which follows the chain head from the
  * peer network and returns an error for everything it cannot answer in full.
+ * Their events go there too, only those of one block by its hash (how an
+ * indexer reads the block it just got): ranges stay on the main node.
  *
  * Only a result is used. On any error, timeout or bad answer the main node
  * answers, as it does for every other request. A light node that failed gets
@@ -75,13 +77,18 @@ export default async function serveLight(
   if (!light || req.method !== 'POST' || !isIndexer) return next();
 
   const { id, method, params } = req.body;
-  if (!METHODS.has(method)) return next();
+  const isEvents =
+    method === 'eth_getLogs' && typeof params?.[0]?.blockHash === 'string';
+  if (!METHODS.has(method) && !isEvents) return next();
 
   let outcome = 'paused';
   const nextCheck = pausedUntil.get(network);
   if (nextCheck === undefined) {
     try {
       const answer = await ask(light, method, params ?? []);
+      // Events are a list: anything else is a bad answer
+      if (isEvents && answer && !Array.isArray(answer.result))
+        throw Object.assign(new Error(), { code: 'events not a list' });
       if (answer) {
         lightNodeRequestCount.inc({ network, outcome: 'light' });
         // The caller's id is put back
