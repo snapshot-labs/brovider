@@ -8,7 +8,24 @@ import { fetchWithKeepAlive, sha256 } from '../helpers/utils';
 
 const isCacheConfigured = !!process.env.AWS_REGION;
 
+/**
+ * The gateway address holds our API key, and the errors of `fetch` name the
+ * address they asked: it is taken out of every error before a caller sees it.
+ */
 export async function graphqlQuery(url: string, query: string, variables = {}) {
+  try {
+    return await askGateway(url, query, variables);
+  } catch (err: any) {
+    const message = String(err?.message ?? err)
+      .replaceAll(url, 'the subgraph')
+      .replaceAll(new URL(url).href, 'the subgraph')
+      // An address the gateway redirected to can hold the key too
+      .replace(/https?:\/\/\S+/g, 'the subgraph');
+    throw new Error(message);
+  }
+}
+
+async function askGateway(url: string, query: string, variables = {}) {
   const res = await fetchWithKeepAlive(url, {
     method: 'POST',
     headers: {

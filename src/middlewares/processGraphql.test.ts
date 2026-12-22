@@ -287,3 +287,81 @@ describe('processGraphql caching', () => {
     expect(json).toHaveBeenCalledWith(0);
   });
 });
+
+describe('processGraphql errors', () => {
+  const url = 'https://gateway.example.com/api/secret-key/subgraphs/id/abc';
+
+  async function failure(subgraphUrl: string) {
+    const next = jest.fn();
+    const req = {
+      body: { query: '{ items { id } }' },
+      _subgraph_url: { url: subgraphUrl }
+    } as unknown as Request;
+
+    await processGraphql(req, { json: jest.fn() } as any, next as NextFunction);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    return JSON.stringify(next.mock.calls[0][0]);
+  }
+
+  it('never shows the gateway address when the request fails', async () => {
+    mockFetchWithKeepAlive.mockRejectedValueOnce(
+      new Error(`request to ${url} failed, reason: connect ECONNREFUSED`)
+    );
+
+    const error = await failure(url);
+
+    expect(error).not.toContain('secret-key');
+    expect(error).toContain(
+      'request to the subgraph failed, reason: connect ECONNREFUSED'
+    );
+  });
+
+  it('never shows the gateway address when the gateway refuses', async () => {
+    mockFetchWithKeepAlive.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => 'Not found'
+    } as any);
+
+    const error = await failure(url);
+
+    expect(error).not.toContain('secret-key');
+    expect(error).toContain('Unable to connect to the subgraph, code: 404');
+  });
+
+  it('never shows the gateway address as fetch writes it', async () => {
+    const short = 'https://secret-key.example.com';
+    mockFetchWithKeepAlive.mockRejectedValueOnce(
+      new Error(`request to ${short}/ failed, reason: socket hang up`)
+    );
+
+    const error = await failure(short);
+
+    expect(error).not.toContain('secret-key');
+  });
+
+  it('never shows an address the gateway redirected to', async () => {
+    const other = 'https://other.example.com/api/secret-key/subgraphs/id/abc';
+    mockFetchWithKeepAlive.mockRejectedValueOnce(
+      new Error(`request to ${other} failed, reason: socket hang up`)
+    );
+
+    const error = await failure(url);
+
+    expect(error).not.toContain('secret-key');
+    expect(error).toContain(
+      'request to the subgraph failed, reason: socket hang up'
+    );
+  });
+
+  it('keeps the text of an answer that is not JSON', async () => {
+    mockFetchWithKeepAlive.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => 'plain text'
+    } as any);
+
+    expect(await failure(url)).toContain('Text response: plain text');
+  });
+});
