@@ -9,6 +9,7 @@ function run(network: string, subgraph?: string) {
   }>;
 
   setGraphqlUrl(req, {} as Response, next as NextFunction);
+  expect(next).toHaveBeenCalledTimes(1);
 
   return { url: (req as any)._subgraph_url?.url, error: next.mock.calls[0][0] };
 }
@@ -29,13 +30,15 @@ describe('setGraphqlUrl', () => {
   });
 
   it.each(['2', 'toString', '__proto__'])('refuses the network %s', network => {
-    const { url, error } = run(network, 'abc');
+    for (const subgraph of [undefined, 'abc']) {
+      const { url, error } = run(network, subgraph);
 
-    expect(url).toBeUndefined();
-    expect(error).toMatchObject({
-      message: 'Invalid network',
-      statusCode: 400
-    });
+      expect(url).toBeUndefined();
+      expect(error).toMatchObject({
+        message: 'Invalid network',
+        statusCode: 400
+      });
+    }
   });
 
   it.each(['a/b', 'x/../../nope', '..', 'a?b', 'a#b', 'a b', 'a%2Fb', 'é'])(
