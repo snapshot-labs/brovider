@@ -19,6 +19,10 @@ export default function setGraphqlUrl(
   if (!url) {
     return next(new SubgraphError('Invalid network', 400));
   }
+  // The id becomes a part of the gateway path, next to our API key
+  if (subgraph && !/^[A-Za-z0-9_-]+$/.test(subgraph)) {
+    return next(new SubgraphError('Invalid subgraph', 400));
+  }
 
   (req as any)._subgraph_url = { url: isDelegation ? url : url + subgraph };
 

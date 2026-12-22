@@ -8,7 +8,35 @@ import { fetchWithKeepAlive, sha256 } from '../helpers/utils';
 
 const isCacheConfigured = !!process.env.AWS_REGION;
 
+/**
+ * The gateway address holds our API key, the errors of `fetch` name the address
+ * they asked, and the gateway can write it back. The key is taken out of every
+ * error and of every answer, before a caller, a log line or the cache gets it.
+ */
+function withoutKeys(text: string) {
+  const keys = [
+    process.env.SUBGRAPH_KEY,
+    process.env.NON_RESTRICTED_SUBGRAPH_KEY
+  ]
+    // No key when a URL would keep nothing of it: it drops tabs and line breaks
+    .filter((key): key is string => !!key?.replace(/[\t\n\r]/g, ''))
+    // As it is set, and as an address has it
+    .flatMap(key => [key, key.replace(/[\t\n\r]/g, '')]);
+  // Each key once. A key that holds the other one is taken out first
+  return [...new Set(keys)]
+    .sort((a, b) => b.length - a.length)
+    .reduce((out, key) => out.replaceAll(key, '<key>'), text);
+}
+
 export async function graphqlQuery(url: string, query: string, variables = {}) {
+  try {
+    return await askGateway(url, query, variables);
+  } catch (err: any) {
+    throw new Error(withoutKeys(String(err?.message ?? err)));
+  }
+}
+
+async function askGateway(url: string, query: string, variables = {}) {
   const res = await fetchWithKeepAlive(url, {
     method: 'POST',
     headers: {
@@ -18,7 +46,7 @@ export async function graphqlQuery(url: string, query: string, variables = {}) {
     timeout: REQUEST_TIMEOUT,
     body: JSON.stringify({ query, variables })
   });
-  let responseData: any = await res.text();
+  let responseData: any = withoutKeys(await res.text());
   try {
     responseData = JSON.parse(responseData);
   } catch {

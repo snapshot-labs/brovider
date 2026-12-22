@@ -1,3 +1,4 @@
+import { format } from 'util';
 import { NextFunction, Request, Response } from 'express';
 import { get, set } from '../helpers/aws';
 import { fetchWithKeepAlive } from '../helpers/utils';
@@ -285,5 +286,203 @@ describe('processGraphql caching', () => {
     expect(next).not.toHaveBeenCalled();
     expect(mockFetchWithKeepAlive).not.toHaveBeenCalled();
     expect(json).toHaveBeenCalledWith(0);
+  });
+});
+
+describe('processGraphql and the gateway keys', () => {
+  const url = 'https://gateway.example.com/api/secret-key/subgraphs/id/abc';
+  const keys = {
+    SUBGRAPH_KEY: process.env.SUBGRAPH_KEY,
+    NON_RESTRICTED_SUBGRAPH_KEY: process.env.NON_RESTRICTED_SUBGRAPH_KEY
+  };
+
+  beforeEach(() => {
+    process.env.SUBGRAPH_KEY = 'secret-key';
+    process.env.NON_RESTRICTED_SUBGRAPH_KEY = 'other-secret';
+  });
+
+  afterAll(() => {
+    for (const [name, value] of Object.entries(keys)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  // What the caller gets: the answer, or the error passed on to the handler
+  async function ask(query = '{ items { id } }') {
+    const next = jest.fn();
+    const json = jest.fn();
+    const req = {
+      body: { query },
+      _subgraph_url: { url }
+    } as unknown as Request;
+
+    await processGraphql(req, { json } as any, next as NextFunction);
+
+    expect(next.mock.calls.length + json.mock.calls.length).toBe(1);
+    return { answer: json.mock.calls[0]?.[0], error: next.mock.calls[0]?.[0] };
+  }
+
+  function answers(status: number, text: string) {
+    mockFetchWithKeepAlive.mockResolvedValueOnce({
+      ok: status < 300,
+      status,
+      text: async () => text
+    } as any);
+  }
+
+  it.each([
+    [
+      `request to ${url} failed, reason: connect ECONNREFUSED`,
+      'request to https://gateway.example.com/api/<key>/subgraphs/id/abc failed, reason: connect ECONNREFUSED'
+    ],
+    // An address the gateway redirected to
+    [
+      'request to https://other.example.com/api/secret-key/x?k=other-secret failed, reason: socket hang up',
+      'request to https://other.example.com/api/<key>/x?k=<key> failed, reason: socket hang up'
+    ],
+    // A redirect that is not an address is written as the gateway sent it
+    [
+      'uri requested responds with an invalid redirect URL: //[bad/api/secret-key/x',
+      'uri requested responds with an invalid redirect URL: //[bad/api/<key>/x'
+    ]
+  ])(
+    'takes the keys out of the error of a request: %s',
+    async (thrown, shown) => {
+      mockFetchWithKeepAlive.mockRejectedValueOnce(new Error(thrown));
+
+      const { error } = await ask();
+
+      expect(error).toEqual({ errors: [{ message: shown }] });
+    }
+  );
+
+  it('takes the key out of the address when the gateway refuses', async () => {
+    answers(404, 'Not found');
+
+    const { error } = await ask();
+
+    expect(error.errors[0].message).toBe(
+      'Unable to connect to https://gateway.example.com/api/<key>/subgraphs/id/abc, code: 404'
+    );
+  });
+
+  it('takes the keys out of an answer that is not JSON', async () => {
+    answers(200, 'Cannot POST /api/secret-key/subgraphs/id/abc (other-secret)');
+
+    const { error } = await ask();
+
+    expect(error.errors[0].message).toBe(
+      'Text response: Cannot POST /api/<key>/subgraphs/id/abc (<key>)'
+    );
+  });
+
+  it('takes the keys out of the errors the gateway answers', async () => {
+    answers(
+      200,
+      JSON.stringify({
+        errors: [{ message: 'no /api/secret-key/x', path: ['other-secret'] }]
+      })
+    );
+
+    const { error } = await ask();
+
+    expect(error).toMatchObject({
+      statusCode: 400,
+      errors: [{ message: 'no /api/<key>/x', path: ['<key>'] }]
+    });
+  });
+
+  it('takes the keys out of the data the gateway answers', async () => {
+    answers(200, JSON.stringify({ data: { asked: '/api/secret-key/x' } }));
+
+    const { answer } = await ask();
+
+    expect(answer).toEqual({ data: { asked: '/api/<key>/x' } });
+  });
+
+  it('keeps the keys out of the cache', async () => {
+    answers(200, JSON.stringify({ data: { asked: '/api/secret-key/x' } }));
+
+    await ask('{ items(block: { number: 123 }) { id } }');
+
+    expect(mockSet).toHaveBeenCalledWith(expect.any(String), {
+      data: { asked: '/api/<key>/x' }
+    });
+  });
+
+  it('keeps the keys out of the log, also when the answer stops halfway', async () => {
+    // What the console would print: the whole error, with its stack and its cause
+    let logged = '';
+    const log = jest.spyOn(console, 'log').mockImplementation((...args) => {
+      logged += format(...args);
+    });
+    mockFetchWithKeepAlive.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => {
+        throw new Error(`Invalid response body at ${url} reason: aborted`, {
+          cause: new Error(`request to ${url} failed`)
+        });
+      }
+    } as any);
+
+    const { error } = await ask().finally(() => log.mockRestore());
+
+    expect(error.errors[0].message).toBe(
+      'Invalid response body at https://gateway.example.com/api/<key>/subgraphs/id/abc reason: aborted'
+    );
+    expect(logged).toContain('/api/<key>/subgraphs');
+    expect(logged).not.toContain('secret-key');
+  });
+
+  it('leaves no part of a key that holds the other one', async () => {
+    process.env.NON_RESTRICTED_SUBGRAPH_KEY = 'secret-key-2';
+    answers(200, 'Cannot POST /api/secret-key-2/x, /api/secret-key/x');
+
+    const { error } = await ask();
+
+    expect(error.errors[0].message).toBe(
+      'Text response: Cannot POST /api/<key>/x, /api/<key>/x'
+    );
+  });
+
+  it('takes out a key written with a line break, which an address drops', async () => {
+    process.env.SUBGRAPH_KEY = 'secret-key\n';
+    answers(404, 'Not found');
+
+    const { error } = await ask();
+
+    expect(error.errors[0].message).toBe(
+      'Unable to connect to https://gateway.example.com/api/<key>/subgraphs/id/abc, code: 404'
+    );
+  });
+
+  it('takes a key of blanks alone for no key', async () => {
+    process.env.NON_RESTRICTED_SUBGRAPH_KEY = '\n';
+    answers(200, '{\n  "data": { "asked": "/api/secret-key/x" }\n}');
+
+    const { answer } = await ask();
+
+    expect(answer).toEqual({ data: { asked: '/api/<key>/x' } });
+  });
+
+  it('keeps every other text as the gateway wrote it', async () => {
+    const text = 'See https://docs.example.org/errors, then retry: secret.';
+    answers(200, text);
+
+    const { error } = await ask();
+
+    expect(error.errors[0].message).toBe(`Text response: ${text}`);
+  });
+
+  it('changes nothing without keys', async () => {
+    delete process.env.SUBGRAPH_KEY;
+    delete process.env.NON_RESTRICTED_SUBGRAPH_KEY;
+    answers(200, 'undefined secret-key');
+
+    const { error } = await ask();
+
+    expect(error.errors[0].message).toBe('Text response: undefined secret-key');
   });
 });
